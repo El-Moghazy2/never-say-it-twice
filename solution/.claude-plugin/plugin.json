@@ -1,6 +1,6 @@
 {
   "name": "never-say-it-twice",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "A project memory for Claude Code: keeps what was agreed and why, ends rules when their condition is met, applies them only where they belong, and blocks what keeps getting broken.",
   "author": { "name": "El-Moghazy2" },
   "license": "MIT"
