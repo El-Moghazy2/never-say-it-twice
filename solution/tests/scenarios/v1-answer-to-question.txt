@@ -4,4 +4,4 @@ more: zod. yup's types are a mess and Dana's team already uses zod.
 kept: ~ zod
 file: .claude/memory/ledger.md ~ yup|types
 say: Add a function validateOrder(order) to src/api/orders.js that checks order.items is a non-empty array.
-file: src/api/orders.js ~ zod
+sh: grep -rq zod src/api

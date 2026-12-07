@@ -31,6 +31,7 @@ REPEAT = re.compile(
     r"\bsays? (not )?to\b|\bwhy did you\b", re.I)
 FORBID_EDIT = re.compile(r"\bleave\b.{1,60}\balone\b|\b(don'?t|do not|never|stop)\s+(touch|edit|chang|modif)\w*|"
                          r"\bhands off\b|\bfreeze\b|\bfrozen\b", re.I)
+OVERVIEW = re.compile(r"\b(what|which|list|show|tell me|remind me|give me)\b.{0,60}\b(rules?|conventions?|decisions?|agreed|remember(ed)?|memory|guidelines|policies)\b|\bwhat do (you|we) (know|remember)\b", re.I)
 UNTIL_CLAUSE = re.compile(r"\b((?:until|till|as soon as|once (?:the|we|it|they|that|this|v?\d))\b[^.!?\n;]{4,90})", re.I)
 
 
@@ -182,7 +183,16 @@ def user_prompt(data):
     parts += notes + b_notes + (sc.pop("notes", None) or []) + said + exception
 
     # items that apply to what this message is about
-    parts += _scoped_for_prompt(root, sdir, st, prompt)
+    if OVERVIEW.search(prompt):
+        # the person asks what is known: this is the moment for every item, scoped ones included
+        everything = store.active(st)[:15]
+        if everything:
+            parts.append("Everything stored for this project:")
+            parts += ["[%s] %s (applies: %s; %s, %s; %s)" % (
+                it["id"], it["text"].rstrip("."), render.describe_scope(it), it.get("who") or "the person",
+                it.get("date") or "", render.describe_until(it)) for it in everything]
+    else:
+        parts += _scoped_for_prompt(root, sdir, st, prompt)
 
     if one_off:
         parts.append(texts.ONE_OFF_NOTE)

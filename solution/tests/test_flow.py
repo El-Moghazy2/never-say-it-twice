@@ -437,6 +437,9 @@ def test_scope():
     p.new_session()
     check("j3 task rule silent for other work", "down migration" not in p.say("Fix the typo in the README title"))
     check("j3 task rule shown for its task", "down migration" in p.say("Add a migration that adds a nickname column"))
+    out = p.say("What are the rules for this project? List them all.")
+    check("j1 asked for the rules: every item is shown, with scope and source", "zod" in out and "down migration" in out
+          and "Dana" in out and "Raj" in out, out)
     p.close()
 
 
