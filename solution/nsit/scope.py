@@ -184,7 +184,10 @@ def has_word(text, word):
     low = (text or "").lower()
     if len(parts) > 1:
         pos = [low.find(p) for p in parts]
-        return all(x >= 0 for x in pos) and max(pos) - min(pos) < 60
+        if all(x >= 0 for x in pos) and max(pos) - min(pos) < 60:
+            return True
+        # "unit tests" is also meant by "add tests": the head noun alone counts when it is a real word
+        return len(parts[-1]) >= 5 and has_word(text, parts[-1])
     stem = word
     for suf in ("ations", "ation", "ing", "es", "s", "e"):
         if len(word) > len(suf) + 3 and word.endswith(suf):

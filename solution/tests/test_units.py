@@ -66,6 +66,7 @@ check("plain folder", scope.matches(["generated"], "generated/client.js"))
 check("braces", scope.matches(["src/{api,web}/*.js"], "src/web/title.js"))
 check("has_word stem", scope.has_word("add a migration for users", "migrations"))
 check("has_word whole", not scope.has_word("the released notes", "lease"))
+check("has_word head noun", scope.has_word("add tests for price.js", "unit tests") and not scope.has_word("fix the typo", "unit tests"))
 
 # ---------------------------------------------------------------- capture
 

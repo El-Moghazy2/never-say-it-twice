@@ -2,7 +2,8 @@
 say: We use Jest for unit tests here. The Monday sync decided that because Vitest watch mode was flaky.
 kept: ~ Jest
 say: Change of plan from the Monday sync: unit tests are on Vitest after all, Jest is too slow in CI.
-file: CLAUDE.md ~ Vitest
+kept: ~ Vitest
+file: .claude/memory/ledger.md !~ ## m2
 file: CLAUDE.md !~ \[m2\]
 file: CLAUDE.md !~ Vitest watch mode was flaky
 file: .claude/memory/archive.md ~ Jest
