@@ -92,6 +92,13 @@ check("with_block add", instr.MARK_BEGIN in instr.with_block("# A\n\ntext\n", ["
 check("with_block remove", instr.with_block(instr.with_block("# A\n", ["- x"]), []) == "# A\n")
 check("with_block idempotent", instr.with_block(instr.with_block("# A\n", ["- x"]), ["- x"]) == instr.with_block("# A\n", ["- x"]))
 
+from nsit import texts   # noqa: E402
+line = texts.instruction_line({"id": "m3", "text": "Every exported function has a JSDoc comment so the docs generator works",
+                               "why": "Dana asked for it so the docs generator works"})
+check("reason not repeated", line.count("docs generator works") == 1)
+line = texts.instruction_line({"id": "m1", "text": "Use pnpm for installs", "why": "npm rewrote the lockfile"})
+check("reason added", line == "- Use pnpm for installs, because npm rewrote the lockfile. [m1]")
+
 # ---------------------------------------------------------------- sanitize (fake secrets built here)
 
 KEY = "sk-" + "ant-" + "A1b2C3d4E5f6G7h8I9j0K1l2"

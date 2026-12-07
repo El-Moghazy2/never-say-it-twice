@@ -6,6 +6,8 @@ out-of-band order can be treated as a prompt injection and ignored.
 """
 from __future__ import annotations
 
+import re
+
 HEADER = "never-say-it-twice project memory (a plugin the person enabled for this project)."
 
 PROTOCOL = """\
@@ -58,7 +60,9 @@ def _with_why(it):
         if why.lower().startswith("because "):
             why = why[8:]
         said = " ".join(text.lower().split())
-        if " because " in said or " ".join(why.lower().split()) in said:
+        why_words = set(w for w in re.findall(r"[a-z0-9]+", why.lower()) if len(w) > 3)
+        text_words = set(re.findall(r"[a-z0-9]+", said))
+        if " because " in said or (why_words and len(why_words & text_words) >= 0.6 * len(why_words)):
             return text + "."               # the instruction already carries its reason
         return "%s, because %s." % (text, why)
     return text + "."
