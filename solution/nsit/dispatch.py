@@ -21,17 +21,32 @@ def run(event):
         util.debug("error in %s: %s line %s" % (event, type(exc).__name__, getattr(exc.__traceback__, "tb_lineno", "?")))
 
 
+def _session_start(data):
+    from . import engine
+    engine.session_start(data)
+
+
+def _user_prompt(data):
+    from . import engine
+    engine.user_prompt(data)
+
+
+def _stop(data):
+    from . import engine
+    engine.stop(data)
+
+
 def _noop(data):
     return
 
 
 _HANDLERS = {
-    "SessionStart": _noop,
-    "UserPromptSubmit": _noop,
+    "SessionStart": _session_start,
+    "UserPromptSubmit": _user_prompt,
     "PreToolUse": _noop,
     "PostToolUse": _noop,
     "PostToolUseFailure": _noop,
-    "Stop": _noop,
+    "Stop": _stop,
 }
 
 

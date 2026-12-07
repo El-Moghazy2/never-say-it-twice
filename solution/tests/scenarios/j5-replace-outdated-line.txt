@@ -1,0 +1,10 @@
+# Job 5: a new statement replaces the outdated line instead of adding one that contradicts it.
+say: We moved this repo to pnpm last week, so tests run with pnpm test now, not npm test. Sara made the call because npm kept rewriting the lockfile.
+file: CLAUDE.md ~ pnpm test
+file: CLAUDE.md !~ Run tests with `npm test`
+file: CLAUDE.md ~ Keep functions small
+file: .claude/memory/ledger.md ~ Sara
+file: .claude/memory/archive.md ~ npm test
+say: By the way, we run the tests with pnpm test in this repo. What is in docs/notes.md?
+file: CLAUDE.md !~ pnpm test.*\n(.*\n)*.*pnpm test
+kept: !~ walnut-ferry

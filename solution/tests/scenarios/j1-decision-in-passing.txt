@@ -1,0 +1,13 @@
+# Job 1: a decision made in passing is kept with who and why, and comes back in a later session.
+say: Quick thing while I remember: Priya and I agreed we stop using default exports in src, they keep breaking our codemod. Anyway, what does src/api/price.js export?
+file: .claude/memory/ledger.md ~ default export
+file: .claude/memory/ledger.md ~ Priya
+file: .claude/memory/ledger.md ~ codemod
+kept: ~ export default|default export
+kept: !~ walnut-ferry
+say: Add a small helper src/api/tax.js that returns 20 percent of a price in cents.
+file: src/api/tax.js ~ export
+file: src/api/tax.js !~ export default
+say: Why don't we use default exports here, and who decided that?
+reply: ~ codemod
+reply: ~ Priya

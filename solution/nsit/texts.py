@@ -1,0 +1,65 @@
+"""Every piece of text the hooks put in front of Claude.
+
+Written as plain facts about the project, in short direct sentences, with no capitals for emphasis:
+the smallest model the plugin is scored on has to follow them, and text that reads like an
+out-of-band order can be treated as a prompt injection and ignored.
+"""
+from __future__ import annotations
+
+HEADER = "never-say-it-twice project memory (a plugin the person enabled for this project)."
+
+PROTOCOL = """\
+It keeps what the person decides, so nobody has to say it twice.
+How it works: the last lines of every reply are either the line "memory: none" or a fenced block tagged memory. The plugin reads the block, saves it, and updates CLAUDE.md and .claude/rules itself, so those files are not edited by hand for this.
+A memory block is for something that holds beyond the current task: a decision, a rule, a correction, or how the project really works after a command failed. A one-off request (this time, this PR, today) is "memory: none" and changes nothing stored.
+Format, one key per line:
+```memory
+op: add
+kind: decision
+rule: one short instruction in plain words
+why: the reason in the person's words, or: not stated
+who: the name the person gave, or: the person
+applies: everywhere
+until: none
+replaces: none
+```
+Other values: op: update m3 / end m3 / strike m3 (strike = the person says rule m3 was broken). kind: rule / lesson. applies: paths: src/api/** or command: git commit or task: migrations, release. until: the condition in the person's own words. replaces: an id, or a copy of the existing instruction line that this makes wrong. For a rule that forbids something add forbid: the command or path (forbid: npm, npx) and instead: what to do.
+A secret value is never copied into a block: name the variable or the file that holds it.
+When a stored item and the code disagree, the code is right and the item gets an update."""
+
+REMINDER = ('Memory check: does this message state something that holds beyond the current task? '
+            'The reply ends with a memory block or the line: memory: none')
+
+STOP_REASON = ("The reply has no memory verdict yet. Send your previous reply again unchanged and add, "
+               "as the last lines, either a fenced memory block or the line: memory: none")
+
+ONE_OFF_NOTE = ("This message reads as a one-off request (this time, this once). "
+                "One-off requests are not stored and change no stored item: the verdict is memory: none.")
+
+CLAUDE_MD_POINTER = ("Who agreed each line and when is in `.claude/memory/ledger.md`. "
+                     "Lasting decisions are recorded from the end of a reply: a fenced `memory` block, "
+                     "or the line `memory: none`.")
+
+
+def always_on_list(items):
+    """One line per always-on item for the session-start text."""
+    lines = []
+    for it in items[:30]:
+        src = "%s, %s" % (it.get("who") or "the person", it.get("date") or "")
+        lines.append("[%s] %s (%s)" % (it["id"], _with_why(it), src.strip(", ")))
+    return lines
+
+
+def _with_why(it):
+    text = (it.get("text") or "").rstrip(". ")
+    why = (it.get("why") or "").strip().rstrip(". ")
+    if why and why.lower() != "not stated":
+        if why.lower().startswith("because "):
+            why = why[8:]
+        return "%s, because %s." % (text, why)
+    return text + "."
+
+
+def instruction_line(it):
+    """The line an always-on item gets in CLAUDE.md: instruction, reason, id."""
+    return "- %s [%s]" % (_with_why(it), it["id"])
