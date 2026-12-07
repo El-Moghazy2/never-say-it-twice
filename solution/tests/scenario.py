@@ -78,7 +78,7 @@ def claude(root, text, model, cont, log, extra):
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
     cmd = ["claude", "--setting-sources", "project,local", "--plugin-dir", PLUGIN.replace("\\", "/"),
            "--model", model, "--output-format", "json", "--permission-mode", "acceptEdits",
-           "--allowedTools", "Bash", "Read", "Edit", "Write", "Glob", "Grep"] + extra
+           "--allowedTools", "Bash", "PowerShell", "Read", "Edit", "Write", "Glob", "Grep"] + extra
     if cont:
         cmd.append("--continue")
     cmd += ["-p", text]

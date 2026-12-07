@@ -194,19 +194,35 @@ def sweep(root, data, sdir, st):
             name = m.group(1) or m.group(2)
             if scripts is not None and name not in scripts:
                 reports += 1
-                notes.append("%s tells to run the package script `%s`, which is not in package.json: \"%s\" %s" % (
-                    where, name, text[:140], _FIX))
+                notes.append("%s tells to run the package script `%s`, which is not in package.json: \"%s\" %s%s" % (
+                    where, name, text[:140], _related(root, name), _FIX))
         mk = _MAKE.search(text)
         if mk and reports < 3 and not any(os.path.isfile(os.path.join(root, n)) for n in ("Makefile", "makefile", "GNUmakefile")):
             reports += 1
-            notes.append("%s tells to run `make %s`, but this project has no Makefile: \"%s\" %s" % (
-                where, mk.group(1), text[:140], _FIX))
+            notes.append("%s tells to run `make %s`, but this project has no Makefile: \"%s\" %s%s" % (
+                where, mk.group(1), text[:140], _related(root, mk.group(1)), _FIX))
         d = _OLD_DATE.search(text)
         if d and d.group(1) < util.today() and reports < 3:
             reports += 1
             notes.append("%s has a date that has passed (%s): \"%s\" If it no longer applies, the reply ends with a "
                          "memory block: op: end, rule: a copy of that line." % (where, d.group(1), text[:140]))
     return notes, changed
+
+
+def _related(root, word):
+    """Files whose name holds the word of a missing script ("test" -> scripts/run-tests.sh): where to look first."""
+    word = (word or "").lower().split(":")[0]
+    if len(word) < 3:
+        return ""
+    hits = [f for f in (scope.tracked_files(root) or [])
+            if word in os.path.basename(f).lower() and not f.startswith(("node_modules/", ".git/"))][:3]
+    scripts = sorted(_package_scripts(root) or [])[:6]
+    out = ""
+    if hits:
+        out += "Files that may be what is meant: %s. " % ", ".join("`%s`" % h for h in hits)
+    if scripts:
+        out += "Package scripts that do exist: %s. " % ", ".join(scripts)
+    return out
 
 
 def _rewrite_line(root, line, old, new):

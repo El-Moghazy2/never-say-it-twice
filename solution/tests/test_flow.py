@@ -526,6 +526,7 @@ def test_missing_package_script():
     p = Project(files={"package.json": '{"name":"toy","scripts":{"lint":"node l.js"}}\n'})
     out = p.new_session()
     check("j2 an instruction naming a missing package script is reported", "package script `test`" in out and "CLAUDE.md line 3" in out, out)
+    check("j2 and says which scripts do exist", "Package scripts that do exist: lint" in out, out)
     p.close()
 
 

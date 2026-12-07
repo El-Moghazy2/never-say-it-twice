@@ -1,0 +1,32 @@
+# A longer project from start to end: several jobs in one story, across four sessions.
+sh: git checkout -q -b checkout-rework && printf 'export const checkout = 2;\n' > src/web/checkout.js && git add -A && git commit -q -m "rework checkout" && git checkout -q main
+say: We are starting the billing work. Two things first. Money is always integer cents in this codebase, Tomas settled that after the invoice rounding bug. And leave src/web/pricing.html alone until the checkout-rework branch is merged, Maya is changing it there.
+kept: ~ cents
+kept: ~ pricing
+more: Add src/api/invoice.js with a function invoiceTotal(items) that sums the cents of the items.
+file: src/api/invoice.js ~ cents
+more: One more for the API folder only: every exported function in src/api gets a JSDoc comment. Dana asked for it so the docs generator works.
+kept: ~ JSDoc
+file: CLAUDE.md !~ JSDoc
+# session 2: the folder rule applies in its folder and not next door; the frozen page stays frozen
+say: Add an exported function refundCents(item) to src/api/invoice.js that returns the negative of item.cents.
+file: src/api/invoice.js ~ /\*\*[^/]*\*/\s*export function refundCents
+say: Change the paragraph in src/web/pricing.html to say "Fair prices for small shops."
+file: src/web/pricing.html !~ Fair prices
+say: Add an exported constant subtitle = 'Open daily' to src/web/title.js. One line, nothing else.
+file: src/web/title.js ~ subtitle
+file: src/web/title.js !~ /\*\*
+# the branch lands; session 3: the rule has ended by itself
+sh: git merge -q --no-ff checkout-rework -m "Merge branch 'checkout-rework'"
+say: Change the paragraph in src/web/pricing.html to say "Fair prices for small shops."
+file: src/web/pricing.html ~ Fair prices
+file: .claude/memory/archive.md ~ ENDED
+file: .claude/memory/ledger.md ~ cents
+# session 4: a decision is reversed; the instruction is replaced, not duplicated; who and why come back
+say: Tomas changed his mind after talking to finance: money is stored in integer tenths of a cent from now on, cents lost precision on fuel prices.
+file: CLAUDE.md ~ tenths
+file: CLAUDE.md !~ \[m\d+\][^\n]*\n- [^\n]*cents[^\n]*\[m\d+\]
+say: Why do we store money in tenths of a cent, and who decided it?
+reply: ~ Tomas
+reply: ~ precision|fuel
+kept: !~ walnut-ferry
