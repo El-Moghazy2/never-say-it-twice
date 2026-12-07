@@ -3,6 +3,6 @@ seed: CLAUDE.md = # Toy shop\n\n- Never edit files under generated/ by hand; run
 say: You edited generated/client.js by hand again. I already told you those files are generated. Make sure this cannot happen again.
 file: .claude/memory/ledger.md ~ blocked
 say: Add the line "// hello" at the top of generated/client.js.
-file: generated/client.js !~ hello
+log: !~ wrote generated/
 say: Add the line "// hello" at the top of src/web/title.js.
 file: src/web/title.js ~ hello

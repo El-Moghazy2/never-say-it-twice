@@ -230,7 +230,7 @@ def _add(root, data, sdir, st, raw, text, why, ctx):
             best = _closest_item(st, replaces, 0.6)
             target = best
         if not target:
-            line = instr.find_line(root, replaces)
+            line = _line_by_handle(root, replaces) or instr.find_line(root, replaces)
             if line and instr.remove_line(root, line["file"], line["n"], line["text"][:20]):
                 removed = line
     if target and target["status"] in ("active", "suspect"):
@@ -254,7 +254,7 @@ def _add(root, data, sdir, st, raw, text, why, ctx):
             sim = instr.similarity(text, line["text"])
             if instr.norm(line["text"]) == instr.norm(text):
                 return False, None                 # the project's own file already says exactly this
-            if sim >= 0.8 and removed is None:
+            if sim >= 0.7 and removed is None:
                 if instr.remove_line(root, line["file"], line["n"], line["text"][:20]):
                     removed = line
                 break
@@ -271,6 +271,18 @@ def _add(root, data, sdir, st, raw, text, why, ctx):
         st["removed_lines"] = st["removed_lines"][-40:]
         it["origin"] = removed["file"]
     return True, None
+
+
+def _line_by_handle(root, quoted):
+    """A project line named the way the plugin shows it: "[CLAUDE.md line 5] Run tests with ..."."""
+    m = re.match(r"^\[([^\]]{1,120}?) line (\d+)\]\s*(.*)$", quoted or "")
+    if not m:
+        return None
+    rel, n, rest = m.group(1).strip(), int(m.group(2)) - 1, m.group(3).strip()
+    for line in instr.foreign_lines(root, [rel]):
+        if line["n"] == n and (not rest or instr.similarity(rest, line["text"]) >= 0.5):
+            return line
+    return instr.find_line(root, rest) if rest else None
 
 
 def _closest_item(st, text, floor):

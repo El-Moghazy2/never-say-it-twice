@@ -71,6 +71,8 @@ def post_tool(data):
         rel = util.rel_path(root, str(tool_input.get("file_path") or ""), data.get("cwd"))
         if rel:
             rels.append(rel)
+            if tool in ("Edit", "Write"):
+                util.debug("wrote %s" % rel)
     if not rels:
         return
     st = store.load(root)

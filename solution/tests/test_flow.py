@@ -220,6 +220,25 @@ def test_replace_and_duplicates():
     p.close()
 
 
+def test_replace_by_shown_handle():
+    p = Project()
+    p.new_session()
+    p.say("We moved to pnpm, so from now on tests run with pnpm test, not npm test.")
+    p.reply(block(op="add", kind="decision", rule="Run tests with `pnpm test`. The repo uses pnpm, not npm.",
+                  why="npm kept rewriting the lockfile", replaces="[CLAUDE.md line 3] Run tests with `npm test`."))
+    md = p.read("CLAUDE.md")
+    check("j5 a line named by the handle it was shown with is replaced", "Run tests with `npm test`" not in md and "pnpm test" in md, md)
+    p.close()
+    p = Project()
+    p.new_session()
+    p.say("Tests run with pnpm test now, not npm test.")
+    p.reply(block(op="add", kind="decision", rule="Run tests with `pnpm test`, not `npm test`", why="we moved to pnpm"))
+    md = p.read("CLAUDE.md")
+    check("j5 a clearly contradicted project line goes even without replaces", "- Run tests with `npm test`." not in md, md)
+    check("j5 unrelated project line stays", "Keep functions small" in md)
+    p.close()
+
+
 def test_replace_without_being_told():
     p = Project()
     p.new_session()
@@ -677,7 +696,7 @@ def test_robustness():
     p.close()
 
 
-TESTS = [test_decision, test_always_on_and_none, test_replace_and_duplicates, test_replace_without_being_told,
+TESTS = [test_decision, test_always_on_and_none, test_replace_and_duplicates, test_replace_by_shown_handle, test_replace_without_being_told,
          test_agents_md_and_overflow, test_one_off, test_until_merge, test_until_not_armed,
          test_until_said_and_tag_and_date, test_until_filled_from_prompt, test_forbid_from_words, test_stale, test_scope, test_before_rule,
          test_block_existing_line, test_block_by_fast_path_and_paths, test_repeat_answered_with_add, test_missing_package_script, test_reversal_rebuilds_enforcement, test_free_text_forbid, test_matcher_safety, test_lesson, test_secrets,
