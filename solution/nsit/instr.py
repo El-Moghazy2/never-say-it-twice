@@ -35,8 +35,13 @@ def tokens(s):
     out = []
     for w in words:
         w = w.strip("./-")
-        if w and w not in _STOPWORDS:
-            out.append(w[:-1] if len(w) > 4 and w.endswith("s") else w)
+        if not w or w in _STOPWORDS:
+            continue
+        out.append(w[:-1] if len(w) > 4 and w.endswith("s") else w)
+        if "/" in w:
+            for part in re.split(r"[/.]", w):
+                if len(part) >= 3 and part not in _STOPWORDS and part not in out:
+                    out.append(part)
     return out
 
 

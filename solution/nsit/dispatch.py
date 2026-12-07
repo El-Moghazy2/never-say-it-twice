@@ -36,16 +36,27 @@ def _stop(data):
     engine.stop(data)
 
 
-def _noop(data):
-    return
+def _pre_tool(data):
+    from . import tools
+    tools.pre_tool(data)
+
+
+def _post_tool(data):
+    from . import tools
+    tools.post_tool(data)
+
+
+def _post_fail(data):
+    from . import tools
+    tools.post_fail(data)
 
 
 _HANDLERS = {
     "SessionStart": _session_start,
     "UserPromptSubmit": _user_prompt,
-    "PreToolUse": _noop,
-    "PostToolUse": _noop,
-    "PostToolUseFailure": _noop,
+    "PreToolUse": _pre_tool,
+    "PostToolUse": _post_tool,
+    "PostToolUseFailure": _post_fail,
     "Stop": _stop,
 }
 

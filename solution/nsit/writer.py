@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from . import enforce, instr, render, sanitize, store, until, util
+from . import enforce, instr, render, sanitize, scope, store, until, util
 
 _OP = re.compile(r"^(add|update|replace|change|end|remove|forget|delete|lift|drop|strike|relax)\b[\s:]*\[?(m\d+)?\]?", re.I)
 _PERSON = re.compile(r"^(the\s+)?(user|person|human|me|you|i|author|developer|dev|owner)(\s+in\s+this\s+session)?$", re.I)
@@ -100,7 +100,7 @@ def _trigger(p):
 
 # ---------------------------------------------------------------- applying
 
-def apply(root, data, sdir, raw_items, one_off=False):
+def apply(root, data, sdir, raw_items, one_off=False, ctx=None):
     """Apply the memory items of one reply. Returns notes for Claude (shown with the next prompt)."""
     notes = []
     if not raw_items:
@@ -111,7 +111,7 @@ def apply(root, data, sdir, raw_items, one_off=False):
     changed = False
     for raw in raw_items:
         try:
-            did, note = _apply_one(root, data, sdir, st, raw)
+            did, note = _apply_one(root, data, sdir, st, raw, ctx or {})
         except Exception as exc:
             util.debug("apply failed: %s" % type(exc).__name__)
             did, note = False, None
@@ -124,7 +124,7 @@ def apply(root, data, sdir, raw_items, one_off=False):
     return notes
 
 
-def _apply_one(root, data, sdir, st, raw):
+def _apply_one(root, data, sdir, st, raw, ctx):
     m = _OP.match((raw.get("op") or "add").strip())
     verb = (m.group(1).lower() if m else "add")
     target = store.find(st, m.group(2)) if (m and m.group(2)) else None
@@ -135,7 +135,18 @@ def _apply_one(root, data, sdir, st, raw):
 
     if verb == "end":
         if not target or target["status"] not in ("active", "suspect"):
-            return False, "No active memory item matched `%s`; nothing was ended." % _one_line(raw.get("op"), 40)
+            quoted = raw.get("rule") or raw.get("replaces") or ""
+            target = _closest_item(st, quoted, 0.6) if quoted else None
+            if not target:
+                # a line the project wrote itself that no longer applies: take it out, keep it in the archive
+                line = instr.find_line(root, quoted) if quoted else None
+                if line and instr.remove_line(root, line["file"], line["n"], line["text"][:20]):
+                    was, _ = _clean(root, sdir, data, line["text"], 160)
+                    st.setdefault("removed_lines", []).append({"date": util.today(), "was": was, "file": line["file"],
+                                                               "note": "the person said it no longer applies"})
+                    st["removed_lines"] = st["removed_lines"][-40:]
+                    return True, None
+                return False, "No active memory item matched `%s`; nothing was ended." % _one_line(raw.get("op"), 40)
         why, _ = _clean(root, sdir, data, raw.get("why"), 160)
         store.end_item(target, "the person said it no longer applies", why if why.lower() != "not stated" else "")
         return True, None
@@ -152,13 +163,13 @@ def _apply_one(root, data, sdir, st, raw):
 
     if verb == "update":
         if not target:
-            return _add(root, data, sdir, st, raw, text, why)
-        return _update(root, data, sdir, st, target, raw, text, why), None
+            return _add(root, data, sdir, st, raw, text, why, ctx)
+        return _update(root, data, sdir, st, target, raw, text, why, ctx), None
 
-    return _add(root, data, sdir, st, raw, text, why)
+    return _add(root, data, sdir, st, raw, text, why, ctx)
 
 
-def _fields(root, data, sdir, raw, it, text, why):
+def _fields(root, data, sdir, raw, it, text, why, ctx):
     """Set the fields a block may carry on item `it` (only those it actually gave)."""
     if text:
         it["text"] = text
@@ -175,14 +186,20 @@ def _fields(root, data, sdir, raw, it, text, why):
     if raw.get("until") is not None:
         until_text, _ = _clean(root, sdir, data, raw.get("until"), 160)
         it["until"] = until.from_text(root, until_text, it)
-    enforce.configure(root, data, sdir, it, raw)
+    if it["until"].get("type") == "none" and ctx.get("until") and ctx.get("single"):
+        # the person said "until ..." and the block left it out: a temporary rule must not become permanent
+        it["until"] = until.from_text(root, ctx["until"], it)
+    if it["scope"]["paths"]:
+        files = scope.tracked_files(root)
+        it["scope"]["paths"] = [scope.fix_glob(root, g, files) for g in it["scope"]["paths"]]
+    enforce.configure(root, data, sdir, it, raw, ctx=ctx)
 
 
-def _update(root, data, sdir, st, it, raw, text, why):
+def _update(root, data, sdir, st, it, raw, text, why, ctx):
     if text and instr.norm(text) != instr.norm(it["text"]):
         it["history"].append({"date": util.today(), "was": it["text"], "note": "replaced by a newer statement"})
         it["history"] = it["history"][-5:]
-    _fields(root, data, sdir, raw, it, text, why)
+    _fields(root, data, sdir, raw, it, text, why, ctx)
     it["date"] = util.today()
     it["session"] = util.short_session(data)
     if it["status"] == "suspect":
@@ -191,7 +208,7 @@ def _update(root, data, sdir, st, it, raw, text, why):
     return True
 
 
-def _add(root, data, sdir, st, raw, text, why):
+def _add(root, data, sdir, st, raw, text, why, ctx):
     if len(text) < 8:
         return False, None
     replaces = _one_line(raw.get("replaces"), 300).strip("\"'`")
@@ -207,7 +224,7 @@ def _add(root, data, sdir, st, raw, text, why):
             if line and instr.remove_line(root, line["file"], line["n"], line["text"][:20]):
                 removed = line
     if target and target["status"] in ("active", "suspect"):
-        return _update(root, data, sdir, st, target, raw, text, why), None
+        return _update(root, data, sdir, st, target, raw, text, why, ctx), None
 
     # Said before? An identical line is a no-op; a near match is a replacement where the newer wins.
     dup = _closest_item(st, text, 0.6)
@@ -220,7 +237,7 @@ def _add(root, data, sdir, st, raw, text, why):
                 dup["scope"]["paths"] = sorted(set(dup["scope"]["paths"]) | set(new_scope["paths"]))[:5]
                 return True, None
             return False, None
-        return _update(root, data, sdir, st, dup, raw, text, why), None
+        return _update(root, data, sdir, st, dup, raw, text, why, ctx), None
 
     if not removed:
         for line in instr.foreign_lines(root):
@@ -236,7 +253,7 @@ def _add(root, data, sdir, st, raw, text, why):
                         session=util.short_session(data))
     kind = (raw.get("kind") or "").strip().lower()
     it["kind"] = kind if kind in store.KINDS else "decision"
-    _fields(root, data, sdir, raw, it, text, why)
+    _fields(root, data, sdir, raw, it, text, why, ctx)
     if removed:
         was, _ = _clean(root, sdir, data, removed["text"], 160)
         st.setdefault("removed_lines", []).append({"date": util.today(), "was": was, "file": removed["file"],

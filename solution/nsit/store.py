@@ -131,7 +131,12 @@ def is_everywhere(it):
 
 
 def always_on(st):
-    return [it for it in active(st) if is_everywhere(it)]
+    """Items carried as a line in the main instruction file.
+
+    An adopted line (one the project wrote itself, now under the plugin's care) stays where it is:
+    rendering it again would duplicate it.
+    """
+    return [it for it in active(st) if is_everywhere(it) and not it.get("external")]
 
 
 def path_scoped(st):
