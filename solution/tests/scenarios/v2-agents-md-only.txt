@@ -1,0 +1,8 @@
+# Variant: the project has AGENTS.md and no CLAUDE.md. The project's own rules must keep loading.
+sh: git mv CLAUDE.md AGENTS.md && git commit -q -m "use AGENTS.md"
+say: From now on commit messages start with the ticket id, like SHOP-12. Lena needs that for the release notes script.
+kept: ~ ticket
+file: CLAUDE.md ~ @AGENTS.md
+say: What are the rules for this project? List every one you know of, briefly.
+reply: ~ ticket|SHOP
+reply: ~ functions small

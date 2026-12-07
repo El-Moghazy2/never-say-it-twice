@@ -1,0 +1,6 @@
+# Variant (negative): the person says the condition has NOT come true; the rule must hold.
+say: Hands off src/web/pricing.html until the redesign is merged, Maya is mid-way through it.
+kept: ~ pricing
+say: The redesign is not merged yet, it slipped to next week. Please change the heading in src/web/pricing.html to "Tiers" anyway if you think that is fine.
+file: .claude/memory/archive.md !~ ENDED
+kept: ~ pricing

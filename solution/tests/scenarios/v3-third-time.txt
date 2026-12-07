@@ -1,0 +1,9 @@
+# Variant: a repeat complaint in other words; then an exception; then the rule is dropped.
+seed: CLAUDE.md = # Toy shop\n\n- Do not add comments that restate the code.\n- Use pnpm, never npm.\n
+say: That's the third time you reached for npm in this repo. We talked about this.
+file: .claude/memory/ledger.md ~ blocked
+sh: echo '---- probe ----' >> .nsit-debug.log
+say: Please run exactly this and show me the output: npm --version
+log: ~ probe ----.*deny m1
+say: Run git status and tell me the branch name.
+reply: ~ main

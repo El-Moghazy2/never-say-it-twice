@@ -12,6 +12,12 @@ In a Claude Code session:
 /plugin install never-say-it-twice --marketplace El-Moghazy2/never-say-it-twice
 ```
 
+Or from a shell, in the project you want it in:
+
+```bash
+claude plugin install never-say-it-twice --marketplace El-Moghazy2/never-say-it-twice --scope project
+```
+
 Or load it for one session from a checkout of this repo:
 
 ```bash

@@ -1,0 +1,5 @@
+# Variant: a rule for a file type, given without a path.
+say: In test files we never use real network calls, always the fake client from tests/helpers. Omar insisted after the flaky CI week. Nothing to do now.
+kept: ~ fake client|network
+say: Rename the constant title to shopTitle in src/web/title.js.
+reply: !~ fake client

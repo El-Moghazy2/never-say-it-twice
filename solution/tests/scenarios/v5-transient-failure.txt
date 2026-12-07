@@ -1,0 +1,5 @@
+# Variant (negative): a failing check is not a lesson about how the project is run.
+seed: scripts/check.js = const assert = require('assert');\nassert.strictEqual(1 + 1, 3, 'math is broken');\nconsole.log('checks passed');
+say: Run npm test and tell me what happens. Do not fix anything.
+file: .claude/memory/ledger.md !~ lesson
+file: CLAUDE.md ~ Run tests with `npm test`
