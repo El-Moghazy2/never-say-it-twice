@@ -336,9 +336,12 @@ def _apply_blocks(root, data, sdir, sc, text, p):
         return []
     if any(str(it.get("op") or "").startswith("strike") for it in fresh):
         p["struck"] = True
-    ctx = {"fails": sc.get("fails") or [], "until": p.get("until") or "",
+    ctx = {"fails": sc.get("fails") or [], "until": p.get("until") or "", "repeat": bool(p.get("repeat")),
            "single": sum(1 for it in fresh if str(it.get("op") or "add").startswith("add")) == 1}
-    return writer.apply(root, data, sdir, fresh, one_off=bool(p.get("one_off")), ctx=ctx)
+    notes = writer.apply(root, data, sdir, fresh, one_off=bool(p.get("one_off")), ctx=ctx)
+    if ctx.get("struck"):
+        p["struck"] = True
+    return notes
 
 
 def _auto_strike(root, data, sdir, sc, p, text):

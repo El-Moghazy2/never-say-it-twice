@@ -193,6 +193,11 @@ def _fields(root, data, sdir, raw, it, text, why, ctx):
         files = scope.tracked_files(root)
         it["scope"]["paths"] = [scope.fix_glob(root, g, files) for g in it["scope"]["paths"]]
     enforce.configure(root, data, sdir, it, raw, ctx=ctx)
+    if ctx.get("repeat") and it["enforce"].get("mode") == "forbid":
+        # the person was saying it happened again: this is not a first reminder
+        it["enforce"]["breaches"] = max(int(it["enforce"].get("breaches") or 0), 2)
+        it["enforce"]["level"] = "block"
+        ctx["struck"] = True
 
 
 def _update(root, data, sdir, st, it, raw, text, why, ctx):

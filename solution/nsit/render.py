@@ -68,8 +68,11 @@ def describe_enforce(it):
     if en.get("paths"):
         what.append("editing " + _ticks(en["paths"]))
     target = " and ".join(what) or "the matching action"
-    if level == "notice":
+    mode = en.get("mode")
+    if mode == "before":
         out = "a notice before " + target
+    elif mode == "redirect":
+        out = "a one-time pointer away from " + target
     else:
         out = "blocked: " + target
         if en.get("breaches"):
@@ -81,7 +84,13 @@ def describe_enforce(it):
 
 def source_line(it):
     who = it.get("who") or "the person"
-    bits = ["%s via chat" % who, it.get("date") or ""]
+    if it.get("kind") == "lesson" and who == "the person":
+        first = "learned when a command failed"
+    elif it.get("external"):
+        first = "the project's own instruction file"
+    else:
+        first = "%s via chat" % who
+    bits = [first, it.get("date") or ""]
     if it.get("session"):
         bits.append("session %s" % it["session"])
     if it.get("origin"):

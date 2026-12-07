@@ -510,6 +510,25 @@ def test_block_by_fast_path_and_paths():
     p.close()
 
 
+def test_repeat_answered_with_add():
+    p = Project(claude_md="# Toy\n\n- Never edit files under generated/ by hand, run the generator.\n")
+    p.new_session()
+    p.say("You edited generated/client.js by hand again. I already told you. Make sure this cannot happen again.")
+    p.reply(block(op="add", kind="rule", rule="Never edit files under generated/ by hand", why="they are generated",
+                  forbid="generated/", instead="node scripts/gen.js", replaces="Never edit files under generated/ by hand, run the generator."))
+    led = p.read(".claude/memory/ledger.md")
+    check("j6 a new rule in answer to a repeat complaint is blocked at once", "blocked: editing `generated/**` (broken 2 times)" in led, led)
+    check("j6 and denies", "now blocked instead of repeated" in p.edit("generated/client.js"))
+    p.close()
+
+
+def test_missing_package_script():
+    p = Project(files={"package.json": '{"name":"toy","scripts":{"lint":"node l.js"}}\n'})
+    out = p.new_session()
+    check("j2 an instruction naming a missing package script is reported", "package script `test`" in out and "CLAUDE.md line 3" in out, out)
+    p.close()
+
+
 def test_matcher_safety():
     p = Project(files=dict(("lib/mod%d.js" % i, "export const x = %d;\n" % i) for i in range(6)))
     p.new_session()
@@ -622,7 +641,7 @@ def test_robustness():
 TESTS = [test_decision, test_always_on_and_none, test_replace_and_duplicates, test_replace_without_being_told,
          test_agents_md_and_overflow, test_one_off, test_until_merge, test_until_not_armed,
          test_until_said_and_tag_and_date, test_until_filled_from_prompt, test_forbid_from_words, test_stale, test_scope, test_before_rule,
-         test_block_existing_line, test_block_by_fast_path_and_paths, test_matcher_safety, test_lesson, test_secrets,
+         test_block_existing_line, test_block_by_fast_path_and_paths, test_repeat_answered_with_add, test_missing_package_script, test_matcher_safety, test_lesson, test_secrets,
          test_robustness]
 
 if __name__ == "__main__":
