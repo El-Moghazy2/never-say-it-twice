@@ -1,0 +1,29 @@
+# Runs the plugin's own tests on macOS and Linux with the system Python.
+# No Claude session and no secrets are involved: the tests drive the hooks with scripted input.
+name: tests
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  hooks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show the tools the hooks will find
+        run: |
+          python3 --version
+          git --version
+          sh -c 'echo sh ok'
+      - name: Unit checks
+        run: python3 solution/tests/test_units.py
+      - name: Hook flow tests
+        run: |
+          git config --global init.defaultBranch main
+          python3 solution/tests/test_flow.py
