@@ -1,0 +1,3 @@
+never-say-it-twice project memory (a plugin the person enabled for this project) is inactive in this session: it needs Python 3.8 or newer and found none.
+Rules it wrote earlier in CLAUDE.md and .claude/rules still apply.
+While it is inactive, a lasting decision the person states can be kept as one line in the project's root CLAUDE.md: the instruction, the reason, who said it and today's date.
