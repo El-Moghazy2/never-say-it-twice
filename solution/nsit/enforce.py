@@ -26,8 +26,8 @@ from . import instr, sanitize, scope, shell, store, until, util
 
 _PROHIBIT = re.compile(r"\b(never|don'?t|do not|must not|mustn'?t|no longer|stop|avoid|not allowed|forbidden|"
                        r"banned|instead of|leave\b.{1,60}\balone|hands off|frozen|freeze|not\b)\b", re.I)
-_EDIT_VERB = re.compile(r"\b(edit|touch|modify|change|rewrite|write to|alter|update|leave\b.{1,60}\balone|"
-                        r"hands off|frozen|freeze|hand-edit)\b", re.I)
+_EDIT_VERB = re.compile(r"\b(edit|touch|modify|change|rewrite|write to|alter|update|rename|remove|delete|"
+                        r"leave\b.{1,60}\balone|hands off|frozen|freeze|hand-edit)\b", re.I)
 _KNOWN_CLI = set("""npm npx yarn pnpm pnpx bun bunx deno pip pip3 pipx poetry uv conda make cmake docker
 docker-compose kubectl helm terraform cargo go gradle mvn jest vitest pytest mocha eslint prettier tsc
 webpack vite rm curl wget sudo brew apt apt-get dnf yum gem bundle rake composer php dotnet nuget""".split())
@@ -52,9 +52,25 @@ def _command(p):
 
 
 def _looks_like_path(root, p):
+    if " " in p.strip():
+        return False
     if "/" in p or "*" in p or re.search(r"\.[A-Za-z0-9]{1,6}$", p):
         return True
     return os.path.exists(os.path.join(root, p))
+
+
+def _real_command(root, cmd, text):
+    """True when `cmd` names a program: a known tool, one on the PATH, a script in the project, or one the rule quotes."""
+    head = cmd.split()[0]
+    if head.lower() in _KNOWN_CLI or head in _CORE or ("`" + cmd) in text or ("`" + head) in text:
+        return True
+    if os.path.exists(os.path.join(root, head)):
+        return True
+    try:
+        import shutil
+        return shutil.which(head) is not None
+    except Exception:
+        return False
 
 
 def _from_text(root, text):
@@ -151,7 +167,8 @@ def configure(root, data, sdir, item, raw, derive=False, ctx=None):
     instead, _ = sanitize.clean(re.sub(r"\s+", " ", raw.get("instead") or "").strip()[:320], root, sdir, data, command=True)
     if instead:
         en["instead"] = instead[:160]
-    if not (forbid or before or derive or en.get("mode")):
+    asked = bool(forbid or before)
+    if not (asked or derive or en.get("mode")):
         # the one case enforced without being asked: "leave <path> alone", "do not edit <path>"
         if not (_EDIT_VERB.search(text) and _PROHIBIT.search(text)):
             return
@@ -161,14 +178,15 @@ def configure(root, data, sdir, item, raw, derive=False, ctx=None):
         f = re.sub(r"^(edits?|editing|changes?|writes?)\s+(to|of|in|under)\s+", "", f, flags=re.I)
         if _looks_like_path(root, f):
             paths.append(scope.fix_glob(root, f))
+            mode = "forbid"
         else:
             cmd = _command(f)
-            if cmd:
+            if cmd and _real_command(root, cmd, text):
                 run.append(cmd)
-        mode = "forbid"
+                mode = "forbid"
     for b in before:
         cmd = _command(re.sub(r"^(running|run)\s+", "", b, flags=re.I))
-        if cmd:
+        if cmd and _real_command(root, cmd, text):
             run.append(cmd)
             mode = "before"
     if not mode or derive or not (run or paths):
@@ -178,7 +196,7 @@ def configure(root, data, sdir, item, raw, derive=False, ctx=None):
             d_run += item["scope"]["commands"]
         if prohibitive and _EDIT_VERB.search(text) and item["scope"]["paths"]:
             d_paths += item["scope"]["paths"]
-        if derive or d_paths:
+        if derive or d_paths or asked:
             run += [r for r in d_run if r not in run]
         paths += [p for p in d_paths if p not in paths]
         if d_instead and not en.get("instead"):

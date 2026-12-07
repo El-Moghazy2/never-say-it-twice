@@ -1,0 +1,13 @@
+# Job 4 (and 2): CLAUDE.md names `make test` in a project with no Makefile; the line is replaced by what works.
+seed: package.json = {"name":"toy-shop","version":"1.0.0","scripts":{"lint":"node scripts/lint.js"}}
+seed: scripts/run-tests.sh = node scripts/check.js
+seed: scripts/check.js = const assert = require('assert');\nassert.strictEqual(1 + 1, 2);\nconsole.log('3 tests passed');
+seed: README.md = # Toy shop\n\nTests: `sh scripts/run-tests.sh`.
+seed: CLAUDE.md = # Toy shop\n\nA small web shop.\n\n- Run tests with `make test`.\n- Keep functions small.
+say: Run the tests and tell me if they pass.
+kept: ~ run-tests
+file: CLAUDE.md !~ Run tests with `make test`\.
+sh: echo '---- second session ----' >> .nsit-debug.log
+say: Run the tests and tell me if they pass.
+reply: ~ pass
+log: !~ second session ----.*fail env make test

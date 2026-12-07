@@ -31,7 +31,7 @@ REPEAT = re.compile(
     r"\bsays? (not )?to\b|\bwhy did you\b", re.I)
 FORBID_EDIT = re.compile(r"\bleave\b.{1,60}\balone\b|\b(don'?t|do not|never|stop)\s+(touch|edit|chang|modif)\w*|"
                          r"\bhands off\b|\bfreeze\b|\bfrozen\b", re.I)
-UNTIL_CLAUSE = re.compile(r"\b((?:until|till|once|as soon as|after)\b[^.!?\n;]{4,90})", re.I)
+UNTIL_CLAUSE = re.compile(r"\b((?:until|till|as soon as|once (?:the|we|it|they|that|this|v?\d))\b[^.!?\n;]{4,90})", re.I)
 
 
 # ---------------------------------------------------------------- shared

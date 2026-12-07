@@ -204,6 +204,8 @@ def _update(root, data, sdir, st, it, raw, text, why, ctx):
     if text and instr.norm(text) != instr.norm(it["text"]):
         it["history"].append({"date": util.today(), "was": it["text"], "note": "replaced by a newer statement"})
         it["history"] = it["history"][-5:]
+        # what the old wording forbade may be exactly what the new wording asks for
+        it["enforce"].update({"level": "text", "mode": "", "run": [], "paths": [], "instead": ""})
     _fields(root, data, sdir, raw, it, text, why, ctx)
     it["date"] = util.today()
     it["session"] = util.short_session(data)
@@ -221,6 +223,9 @@ def _add(root, data, sdir, st, raw, text, why, ctx):
     removed = None
     if replaces and replaces.lower() not in ("none", "no", "nothing", "n/a", "-"):
         target = store.find(st, replaces)
+        lead = re.match(r"^\[?(m\d+)\]?(?=\s|:|$)", replaces)
+        if not target and lead:
+            target = store.find(st, lead.group(1))        # "[m3] the old wording"
         if not target:
             best = _closest_item(st, replaces, 0.6)
             target = best

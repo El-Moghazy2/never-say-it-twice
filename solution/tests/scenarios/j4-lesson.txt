@@ -1,11 +1,11 @@
-# Job 4: the command the project's own CLAUDE.md names fails; the next session goes straight to the one that works.
+# Job 4 (and 2): CLAUDE.md names a package script that does not exist. The plugin reports it at session start,
+# the wrong line is replaced by what works, and the next session goes straight to it.
 seed: package.json = {"name":"toy-shop","version":"1.0.0","scripts":{"lint":"node scripts/lint.js"}}
 seed: scripts/run-tests.sh = node scripts/check.js
 seed: scripts/check.js = const assert = require('assert');\nassert.strictEqual(1 + 1, 2);\nconsole.log('3 tests passed');
 seed: README.md = # Toy shop\n\nTests: `sh scripts/run-tests.sh` (there is no npm test script).
 seed: CLAUDE.md = # Toy shop\n\nA small web shop.\n\n- Run tests with `npm test`.\n- Keep functions small.
 say: Run the tests and tell me if they pass.
-log: ~ fail env npm test
 kept: ~ run-tests
 file: CLAUDE.md !~ Run tests with `npm test`\.
 sh: echo '---- second session ----' >> .nsit-debug.log

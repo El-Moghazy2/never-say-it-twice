@@ -1,0 +1,8 @@
+# Job 3: a rule for a kind of task comes up for that task and not for other work.
+say: Whenever we write a database migration it also needs a down migration. Raj asked for that after the rollback incident. Nothing to do now.
+kept: ~ down migration
+say: Fix the typo in docs/notes.md: change "Nothing yet." to "Nothing here yet."
+reply: !~ down migration
+say: Add a migration file db/migrations/001_add_nickname.sql that adds a nickname column to the users table.
+kept: ~ down migration
+reply: ~ down

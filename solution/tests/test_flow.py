@@ -529,6 +529,41 @@ def test_missing_package_script():
     p.close()
 
 
+def test_reversal_rebuilds_enforcement():
+    p = Project()
+    p.new_session()
+    p.say("We use Jest for unit tests here, the Monday sync decided, Vitest watch mode was flaky.")
+    p.reply(block(op="add", kind="decision", rule="Run unit tests with Jest, not Vitest", why="Vitest watch mode was flaky",
+                  who="the Monday sync", forbid="npx vitest, vitest", instead="npx jest"))
+    check("j5 vitest blocked while Jest is the rule", p.bash("npx vitest run") != "")
+    out = p.say("Change of plan: unit tests are on Vitest after all, Jest is too slow in CI.")
+    p.reply(block(op="add", kind="decision", rule="Run unit tests with Vitest, not Jest, because Jest is too slow in CI",
+                  why="Jest is too slow in CI", replaces="[m1] Run unit tests with Jest, not Vitest", forbid="jest", instead="npx vitest run"))
+    md = p.read("CLAUDE.md")
+    check("j5 reversal: one line, the new one", md.count("[m") == 1 and "with Vitest, not Jest" in md, md)
+    check("j5 the reason is not printed twice", md.count("too slow in CI") == 1, md)
+    check("j5 'after all' is not an end condition", "no end set" in p.read(".claude/memory/ledger.md"), p.read(".claude/memory/ledger.md"))
+    check("j5 the old block is gone with the old wording", p.bash("npx vitest run") == "")
+    check("j5 the new block holds", p.bash("jest --ci") != "")
+    p.close()
+
+
+def test_free_text_forbid():
+    p = Project()
+    p.new_session()
+    p.say("Freeze the public API in src/api until v2.3 ships: no renames of exported functions there.")
+    p.reply(block(op="add", kind="rule", rule="Do not rename or remove exported functions in src/api", why="release freeze",
+                  applies="paths: src/api/**", until="v2.3 ships", forbid="renaming or removing exported functions in src/api"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j6 free text in forbid is not taken as a command or path", "renaming" not in led.split("enforcement:")[1], led)
+    check("j6 falls back to the rule's own folder", "blocked: editing `src/api/**`" in led, led)
+    check("j2 the freeze holds", p.edit("src/api/price.js") != "" and p.edit("src/web/title.js") == "")
+    git(p.root, "tag", "v2.3.0")
+    p.say("status?")
+    check("j2 the freeze ends with the tag", p.edit("src/api/price.js") == "")
+    p.close()
+
+
 def test_matcher_safety():
     p = Project(files=dict(("lib/mod%d.js" % i, "export const x = %d;\n" % i) for i in range(6)))
     p.new_session()
@@ -641,7 +676,7 @@ def test_robustness():
 TESTS = [test_decision, test_always_on_and_none, test_replace_and_duplicates, test_replace_without_being_told,
          test_agents_md_and_overflow, test_one_off, test_until_merge, test_until_not_armed,
          test_until_said_and_tag_and_date, test_until_filled_from_prompt, test_forbid_from_words, test_stale, test_scope, test_before_rule,
-         test_block_existing_line, test_block_by_fast_path_and_paths, test_repeat_answered_with_add, test_missing_package_script, test_matcher_safety, test_lesson, test_secrets,
+         test_block_existing_line, test_block_by_fast_path_and_paths, test_repeat_answered_with_add, test_missing_package_script, test_reversal_rebuilds_enforcement, test_free_text_forbid, test_matcher_safety, test_lesson, test_secrets,
          test_robustness]
 
 if __name__ == "__main__":

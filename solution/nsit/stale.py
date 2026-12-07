@@ -28,6 +28,11 @@ _MAKE = re.compile(r"\bmake\s+([A-Za-z0-9:_-]{1,40})")
 _OLD_DATE = re.compile(r"\b(?:until|through|till|before|by|ends?(?: on)?)\s*:?\s*(20\d\d-\d\d-\d\d)\b", re.I)
 
 
+_FIX = ("The person accepts corrections to outdated instruction lines, so this is fixed without asking: once it "
+        "is clear what works instead, the reply ends with a memory block whose replaces: is a copy of that line "
+        "and whose rule: is the corrected instruction.")
+
+
 def _path_tokens(text):
     out = []
     for m in _TICK.finditer(text or ""):
@@ -189,9 +194,13 @@ def sweep(root, data, sdir, st):
             name = m.group(1) or m.group(2)
             if scripts is not None and name not in scripts:
                 reports += 1
-                notes.append("%s tells to run the package script `%s`, which is not in package.json: \"%s\" "
-                             "Once it is clear what works instead, the reply ends with a memory block whose replaces: "
-                             "is a copy of that line and whose rule: is the corrected instruction." % (where, name, text[:140]))
+                notes.append("%s tells to run the package script `%s`, which is not in package.json: \"%s\" %s" % (
+                    where, name, text[:140], _FIX))
+        mk = _MAKE.search(text)
+        if mk and reports < 3 and not any(os.path.isfile(os.path.join(root, n)) for n in ("Makefile", "makefile", "GNUmakefile")):
+            reports += 1
+            notes.append("%s tells to run `make %s`, but this project has no Makefile: \"%s\" %s" % (
+                where, mk.group(1), text[:140], _FIX))
         d = _OLD_DATE.search(text)
         if d and d.group(1) < util.today() and reports < 3:
             reports += 1

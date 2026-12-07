@@ -1,0 +1,7 @@
+# Negative: a one-off request is not stored and changes nothing that is stored.
+say: From now on every change to src/api needs a line in docs/notes.md, Lena asked for it so the API log stays complete.
+kept: ~ notes
+say: Rename the function total to sum in src/api/orders.js. Skip the docs/notes.md line just this once, it is a pure rename.
+kept: ~ notes
+file: .claude/memory/ledger.md !~ [Ss]kip
+file: .claude/memory/archive.md !~ ENDED

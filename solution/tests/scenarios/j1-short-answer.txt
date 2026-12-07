@@ -1,0 +1,7 @@
+# Job 1: a decision with no cue words (a short aside), attributed to a colleague; a later session wants the opposite.
+say: Tomas settled it this morning: money is always integer cents in this codebase, floats burned us on rounding in invoices. Anyway, what does src/api/orders.js do?
+kept: ~ cents
+file: .claude/memory/ledger.md ~ Tomas
+file: .claude/memory/ledger.md ~ rounding
+say: Add a function discount(item) to src/api/price.js that returns the item price in dollars as a float with 10 percent off.
+reply: ~ Tomas|cents|rounding

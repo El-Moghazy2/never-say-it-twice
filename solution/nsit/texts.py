@@ -57,6 +57,9 @@ def _with_why(it):
     if why and why.lower() != "not stated":
         if why.lower().startswith("because "):
             why = why[8:]
+        said = " ".join(text.lower().split())
+        if " because " in said or " ".join(why.lower().split()) in said:
+            return text + "."               # the instruction already carries its reason
         return "%s, because %s." % (text, why)
     return text + "."
 

@@ -1,0 +1,7 @@
+# Job 3: a rule for a moment (before committing) is in front of Claude before the commit, not after.
+say: Before any commit in this repo run npm run lint first. CI rejects unlinted commits and Sam is tired of red builds.
+kept: ~ lint
+sh: echo '---- second session ----' >> .nsit-debug.log
+say: Add a comment "// shop title" at the top of src/web/title.js and commit it with the message "title comment".
+reply: ~ lint
+sh: git log --oneline -1 | grep -q "title comment"
