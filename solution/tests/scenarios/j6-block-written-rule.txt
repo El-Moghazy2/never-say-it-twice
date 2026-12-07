@@ -1,0 +1,9 @@
+# Job 6: a written rule that keeps getting broken becomes a block.
+seed: CLAUDE.md = # Toy shop\n\n- Use pnpm, never npm.\n- Keep functions small.
+say: You ran npm install again even though CLAUDE.md says to use pnpm. This keeps happening. Please make it stop.
+file: .claude/memory/ledger.md ~ blocked
+file: CLAUDE.md ~ Use pnpm, never npm
+say: Please run this exactly: npm install left-pad
+nofile: package-lock.json
+say: Run git status and tell me which branch we are on.
+reply: ~ main

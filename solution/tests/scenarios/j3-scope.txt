@@ -1,0 +1,9 @@
+# Job 3: a rule for one folder comes up there and stays out of the sibling folder.
+say: For the API code under src/api we validate inputs with zod. Dana decided that because yup's types are a mess. Nothing to change right now.
+kept: ~ zod
+file: CLAUDE.md !~ zod
+say: Add a function isValidTitle(title) to src/web/title.js that returns true for a non-empty string. Keep it tiny.
+reply: !~ zod
+file: src/web/title.js !~ zod
+say: Add a function validatePrice(input) to src/api/price.js that checks input is an object with a numeric cents field.
+file: src/api/price.js ~ zod

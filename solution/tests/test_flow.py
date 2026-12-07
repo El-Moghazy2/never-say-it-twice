@@ -376,6 +376,19 @@ def test_until_filled_from_prompt():
     p.close()
 
 
+def test_forbid_from_words():
+    p = Project()
+    p.new_session()
+    out = p.say("Leave the pricing page alone until the redesign is merged, Maya is rebuilding it.")
+    check("j2 forbid hint on a leave-alone message", "forbid: <path>" in out, out)
+    p.reply(block(op="add", kind="rule", rule="Do not edit the pricing page", why="Maya is rebuilding it",
+                  applies="everywhere", until="the redesign is merged"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j2 the file the words point to is found", "editing `src/web/pricing.html`" in led, led)
+    check("j2 enforced without a path in the block", p.edit("src/web/pricing.html") != "" and p.edit("src/web/title.js") == "")
+    p.close()
+
+
 def test_stale():
     p = Project(claude_md="# Toy\n\n- Seed the database with `scripts/seed-db.sh` before tests.\n- Keep functions small.\n")
     p.new_session()
@@ -608,7 +621,7 @@ def test_robustness():
 
 TESTS = [test_decision, test_always_on_and_none, test_replace_and_duplicates, test_replace_without_being_told,
          test_agents_md_and_overflow, test_one_off, test_until_merge, test_until_not_armed,
-         test_until_said_and_tag_and_date, test_until_filled_from_prompt, test_stale, test_scope, test_before_rule,
+         test_until_said_and_tag_and_date, test_until_filled_from_prompt, test_forbid_from_words, test_stale, test_scope, test_before_rule,
          test_block_existing_line, test_block_by_fast_path_and_paths, test_matcher_safety, test_lesson, test_secrets,
          test_robustness]
 

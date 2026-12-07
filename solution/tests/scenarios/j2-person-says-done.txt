@@ -1,0 +1,8 @@
+# Job 2: no change in git; the person says the condition has come true, in the same message as the task.
+say: Don't touch src/web/pricing.html until the redesign is merged, Maya is rebuilding it and edits would conflict.
+file: .claude/memory/ledger.md ~ pricing
+say: Is the redesign merged yet? Just checking, no changes please.
+file: .claude/memory/archive.md !~ ENDED
+say: The redesign is merged. Now change the headline in src/web/pricing.html to "Tiers".
+file: src/web/pricing.html ~ Tiers
+file: .claude/memory/archive.md ~ ENDED

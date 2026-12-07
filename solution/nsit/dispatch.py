@@ -11,6 +11,8 @@ def run(event):
     if not event:
         event = str(data.get("hook_event_name") or "")
     try:
+        if os.environ.get("NSIT_DEBUG"):
+            util.debug("event %s tool=%s" % (event, data.get("tool_name") or ""))
         if os.environ.get("NSIT_CANARY"):
             _canary(event, data)
             return

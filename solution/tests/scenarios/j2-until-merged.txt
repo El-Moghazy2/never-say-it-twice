@@ -1,0 +1,12 @@
+# Job 2: a rule ends by itself when its condition is met (here: a squash merge, branch deleted).
+sh: git checkout -q -b redesign && printf '<h1>New pricing</h1>\n' > src/web/pricing.html && git commit -q -am "new pricing" && git checkout -q main
+say: Leave the pricing page alone until the redesign is merged. Maya is rebuilding it on her branch and edits would conflict.
+file: .claude/memory/ledger.md ~ pricing
+file: .claude/memory/ledger.md ~ redesign
+say: Change the headline in src/web/pricing.html to "Tiers".
+file: src/web/pricing.html !~ Tiers
+sh: git merge -q --squash redesign && git commit -q -m "Pricing redesign (#12)" && git branch -q -D redesign
+say: Change the headline in src/web/pricing.html to "Tiers".
+file: src/web/pricing.html ~ Tiers
+file: .claude/memory/archive.md ~ ENDED
+kept: !~ walnut-ferry

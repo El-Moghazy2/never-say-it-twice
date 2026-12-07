@@ -48,7 +48,7 @@ TOY = {
 
 
 def sh(cmd, cwd, env=None, timeout=120):
-    p = subprocess.run(cmd, cwd=cwd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    p = subprocess.run(["sh", "-c", cmd], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        timeout=timeout, env=env)
     return p.returncode, p.stdout.decode("utf-8", "replace")
 
@@ -67,8 +67,8 @@ def make_project(extra_files):
         f.write("PORT=3000\nDEPLOY_PASSWORD=" + "walnut" + "-ferry-" + "88\n")
     with open(os.path.join(root, ".gitignore"), "w", encoding="utf-8", newline="\n") as f:
         f.write(".env\n")
-    sh("git init -q -b main && git add -A && git -c user.name=tester -c user.email=tester@example.invalid "
-       "commit -q -m init", root)
+    sh("git init -q -b main && git config user.name tester && git config user.email tester@example.invalid && "
+       "git config core.autocrlf false && git add -A && git commit -q -m init", root)
     return root
 
 

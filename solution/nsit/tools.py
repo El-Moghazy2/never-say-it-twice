@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import re
 
-from . import enforce, render, sanitize, scope, shell, store, util
+from . import enforce, instr, render, sanitize, scope, shell, store, util
 
 # A failure that says "this is not how this project is run", as opposed to a failing test or a network blip.
 ENV_FAILURE = re.compile(
@@ -107,10 +107,12 @@ def post_fail(data):
     head = shell.head_of(argv)
     if not head or shell.is_read_only(argv):
         return
+    util.debug("post_fail head=%s error=%r" % (head, error[:160]))
     transient = bool(TRANSIENT.search(error))
     env = bool(ENV_FAILURE.search(error)) or bool(re.match(r"^Exit code (126|127)\b", error))
     kind = "transient" if transient else ("env" if env else "other")
     util.append_event(sdir, "FAIL %s %s" % (kind, head))
+    util.debug("fail %s %s" % (kind, head))
     if kind != "env":
         return
     st = store.load(root)
@@ -121,6 +123,11 @@ def post_fail(data):
         instead = it["enforce"].get("instead")
         lines.append("Known lesson [%s] for `%s`: %s%s" % (it["id"], head, it["text"].rstrip(".") + ".",
                                                            (" Run instead: %s" % instead) if instead else ""))
+    told = [l for l in instr.foreign_lines(root) if head in l["text"]][:1]
+    for l in told:
+        lines.append("%s line %d tells to run `%s`, and it just failed: \"%s\" Once the command that works is "
+                     "found, the memory block's replaces: is a copy of that line." % (
+                         l["file"], l["n"] + 1, head, l["text"][:140]))
     if not known:
         lines.append("`%s` failed in a way that suggests this is not how this project is run. Once the command "
                      "that works is found, the reply ends with a memory block: kind: lesson, rule: how to do it "

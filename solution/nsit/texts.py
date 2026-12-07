@@ -23,9 +23,10 @@ applies: everywhere
 until: none
 replaces: none
 ```
-Other values: op: update m3 / end m3 / strike m3 (strike = the person says rule m3 was broken). kind: rule / lesson. applies: paths: src/api/** or command: git commit or task: migrations, release. until: the condition in the person's own words. replaces: an id, or a copy of the existing instruction line that this makes wrong. For a rule that forbids something add forbid: the command or path (forbid: npm, npx) and instead: what to do.
+Other values: op: update m3 / end m3 / strike m3 (strike = the person says rule m3 was broken). kind: rule / lesson. applies: paths: src/api/** or command: git commit or task: migrations, release. until: the condition in the person's own words. replaces: an id, or a copy of the existing instruction line that this makes wrong. A rule that forbids something also names it, so that it can be enforced: forbid: the command that must not be run (forbid: npm, npx) or the file or folder that must not be edited (forbid: src/web/pricing.html), and instead: what to do.
 A secret value is never copied into a block: name the variable or the file that holds it.
-When a stored item and the code disagree, the code is right and the item gets an update."""
+When a stored item and the code disagree, the code is right and the item gets an update.
+When a change or a finding makes a line in CLAUDE.md or a rule file wrong, the reply ends with a memory block whose replaces: is a copy of that line and whose rule: is what holds now."""
 
 REMINDER = ('Memory check: does this message state something that holds beyond the current task? '
             'The reply ends with a memory block or the line: memory: none')

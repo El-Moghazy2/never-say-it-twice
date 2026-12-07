@@ -74,7 +74,31 @@ def _from_text(root, text):
             tok = tok.strip().rstrip(".,;:")
             if tok and _looks_like_path(root, tok) and os.path.exists(os.path.join(root, scope.literal_prefix(tok).rstrip("/") or tok)):
                 paths.append(scope.fix_glob(root, tok))
+    if not paths and _EDIT_VERB.search(text) and _PROHIBIT.search(text):
+        found = _file_named_by(root, text)
+        if found:
+            paths.append(found)
     return run, paths, instead
+
+
+_NOISE = set("""page pages file files folder code alone leave touch edit change modify until never from that this
+with them they there here have will must should would please about into under over files stuff thing""".split())
+
+
+def _file_named_by(root, text):
+    """The single tracked file or folder whose name is a word of the rule ("the pricing page" -> pricing.html)."""
+    files = scope.tracked_files(root) or []
+    words = [w for w in instr.tokens(text.split(" until ")[0]) if len(w) >= 4 and w not in _NOISE and "/" not in w]
+    hits = set()
+    for w in words:
+        for f in files:
+            parts = f.lower().split("/")
+            stem = parts[-1].rsplit(".", 1)[0]
+            if stem == w or stem.startswith(w + ".") or stem == w + "s":
+                hits.add(f)
+            elif w in parts[:-1]:
+                hits.add("/".join(f.split("/")[:parts.index(w) + 1]) + "/**")
+    return hits.pop() if len(hits) == 1 else None
 
 
 def _validate(root, en, mode="forbid"):

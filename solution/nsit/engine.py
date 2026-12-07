@@ -29,6 +29,8 @@ REPEAT = re.compile(
     r"\bstill (doing|using|running|editing)\b|\bevery time\b|\b(second|third|2nd|3rd|n-?th) time\b|"
     r"\bwe talked about\b|\bi said\b|\bonce more\b|\bblock it\b|\bmake sure (it|this) can'?t\b|"
     r"\bsays? (not )?to\b|\bwhy did you\b", re.I)
+FORBID_EDIT = re.compile(r"\bleave\b.{1,60}\balone\b|\b(don'?t|do not|never|stop)\s+(touch|edit|chang|modif)\w*|"
+                         r"\bhands off\b|\bfreeze\b|\bfrozen\b", re.I)
 UNTIL_CLAUSE = re.compile(r"\b((?:until|till|once|as soon as|after)\b[^.!?\n;]{4,90})", re.I)
 
 
@@ -69,6 +71,7 @@ def _boundary(root, data, sdir, sc, st, sweep=False):
             met, evidence = False, ""
         if met:
             store.end_item(it, "its end condition was met", evidence)
+            util.debug("ended %s: %s" % (it["id"], evidence))
             changed = True
             notes.append("[%s] has ended (%s): %s It no longer applies and its line was removed; "
                          "if it is still in view, it is outdated." % (it["id"], evidence, it["text"].rstrip(".") + "."))
@@ -199,6 +202,9 @@ def user_prompt(data):
                              "op: strike <id> for a stored item, or op: strike with rule: a copy of the broken "
                              "line, plus forbid: the command or path and instead: what to do. "
                              "That turns the reminder into a block.")
+        if FORBID_EDIT.search(prompt):
+            parts.append("A rule that forbids editing something names the file or folder so that it can be "
+                         "enforced: forbid: <path>.")
         parts.append(texts.REMINDER)
     sc["p"] = p
     util.save_scratch(sdir, sc)
@@ -301,6 +307,8 @@ def stop(data):
         render.render_all(root, st)
     notes = _apply_blocks(root, data, sdir, sc, text, p)
     notes += _auto_strike(root, data, sdir, sc, p, text)
+    util.debug("stop verdict=%s active=%s items=%d fails=%s tail=%r" % (
+        verdict, data.get("stop_hook_active"), len(capture.parse(text)), sc.get("fails"), last[-300:]))
     if notes or b_notes:
         sc["notes"] = (sc.get("notes") or []) + b_notes + notes
     p["open"] = False
