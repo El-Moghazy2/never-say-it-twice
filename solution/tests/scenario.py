@@ -6,7 +6,8 @@
 Each run copies a small toy project into a fresh temp folder, makes it a git repository, and then
 follows the scenario line by line:
 
-    say: <text>      a new Claude session with this message (the organisers' exact command, plus -p)
+    say: <text>      a new Claude session with this message (the organisers' exact command, plus -p;
+                     with --interactive a real interactive session in its own console window)
     more: <text>     another message in the same session
     sh: <command>    a shell command in the project (a merge, a tag, a moved file ...)
     file: <path> ~ <regex>      the file must match          file: <path> !~ <regex>   must not match
@@ -16,6 +17,12 @@ follows the scenario line by line:
     log: ~ <regex>              the plugin's debug log must match (for example: deny m1)
 
 Checks are on files and events, not on a judge model. A run passes when every check passes.
+
+    --interactive --workdir <folder>   play each message in a real interactive session (no -p), one console
+                                       window per message. <folder> must be one Claude Code already trusts
+                                       (it cannot answer the trust question itself) and is WIPED and re-seeded
+                                       for every run, so it has to be a throwaway folder whose name starts
+                                       with "nsit-".
 Nothing here is part of the plugin: it is development tooling, and it uses your Claude usage.
 """
 import json
@@ -53,8 +60,27 @@ def sh(cmd, cwd, env=None, timeout=120):
     return p.returncode, p.stdout.decode("utf-8", "replace")
 
 
-def make_project(extra_files):
-    root = tempfile.mkdtemp(prefix="nsit-run-")
+def _force_remove(func, path, _exc):
+    try:
+        os.chmod(path, 0o700)
+        func(path)
+    except Exception:
+        pass
+
+
+def make_project(extra_files, workdir=None):
+    if workdir:
+        root = os.path.abspath(workdir)
+        if not os.path.basename(root).startswith("nsit-") or not os.path.isdir(root):
+            raise SystemExit("--workdir must be an existing throwaway folder whose name starts with nsit-")
+        for name in os.listdir(root):
+            path = os.path.join(root, name)
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, onerror=_force_remove)
+            else:
+                _force_remove(os.remove, path, None)
+    else:
+        root = tempfile.mkdtemp(prefix="nsit-run-")
     files = dict(TOY)
     files.update(extra_files)
     for rel, text in files.items():
@@ -97,6 +123,54 @@ def claude(root, text, model, cont, log, extra):
         return {"result": out[-2000:], "error": "unparsed", "turns": 0, "secs": time.time() - t0}
 
 
+def claude_interactive(root, text, model, cont, log, extra, wait=150):
+    """One message in a real interactive session: its own console window, no -p, default permission mode.
+
+    The reply is finished when the plugin's Stop hook has logged a verdict. A session that is still open
+    after `wait` seconds is most likely waiting for the person (a question, a permission prompt): that is
+    not an error by itself, the checks that follow decide.
+    """
+    env = dict(os.environ)
+    env.update({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "NSIT_DEBUG": log})
+    env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
+    exe = shutil.which("claude") or "claude"
+    cmd = [exe, "--setting-sources", "project,local", "--plugin-dir", PLUGIN.replace("\\", "/"), "--model", model] + extra
+    if cont:
+        cmd.append("--continue")
+    cmd.append(text)
+    start = os.path.getsize(log) if os.path.isfile(log) else 0
+    flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+    t0 = time.time()
+    proc = subprocess.Popen(cmd, cwd=root, env=env, creationflags=flags)
+    done, new = False, ""
+    while time.time() - t0 < wait:
+        time.sleep(1.0)
+        if os.path.isfile(log):
+            with open(log, encoding="utf-8", errors="replace") as f:
+                f.seek(start)
+                new = f.read()
+        if re.search(r"stop verdict=True|stop verdict=\w+ active=True", new):
+            done = True
+            break
+        if proc.poll() is not None:
+            break
+    time.sleep(1.5)
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        proc.terminate()
+    reply = ""
+    for line in new.split("\n"):
+        m = re.search(r" reply (\".*\")\s*$", line)
+        if m:
+            try:
+                reply = json.loads(m.group(1))
+            except Exception:
+                pass
+    note = None if done else "no finished reply within %ds (the session was waiting, most likely for the person)" % wait
+    return {"result": reply, "turns": 0, "cost": 0.0, "error": None, "note": note, "secs": time.time() - t0}
+
+
 def kept_text(root):
     parts = []
     for rel in ("CLAUDE.md", ".claude/CLAUDE.md"):
@@ -133,7 +207,7 @@ def check(kind, arg, root, reply, log):
     return found if op == "~" else not found
 
 
-def run_once(path, model, keep, extra):
+def run_once(path, model, keep, extra, interactive=False, workdir=None):
     lines = [ln.rstrip("\n") for ln in open(path, encoding="utf-8")]
     extra_files = {}
     steps = []
@@ -147,14 +221,20 @@ def run_once(path, model, keep, extra):
             extra_files[rel.strip()] = text.strip().replace("\\n", "\n") + "\n"
         else:
             steps.append((kind, arg))
-    root = make_project(extra_files)
+    root = make_project(extra_files, workdir)
     log = os.path.join(root, ".nsit-debug.log")
     with open(os.path.join(root, ".git", "info", "exclude"), "a") as f:
         f.write(".nsit-debug.log\n")
     reply, fails, turns, cost = "", [], 0, 0.0
     for kind, arg in steps:
         if kind in ("say", "more"):
-            r = claude(root, arg, model, kind == "more", log, extra)
+            if interactive:
+                r = claude_interactive(root, arg, model, kind == "more", log, extra)
+                if r.get("note"):
+                    print("    note: %s: %s" % (r["note"], arg[:70]))
+                    sys.stdout.flush()
+            else:
+                r = claude(root, arg, model, kind == "more", log, extra)
             reply = r["result"]
             turns += r.get("turns") or 0
             cost += r.get("cost") or 0.0
@@ -167,7 +247,9 @@ def run_once(path, model, keep, extra):
         else:
             if not check(kind, arg, root, reply, log):
                 fails.append("%s: %s" % (kind, arg))
-    if keep or fails:
+    if workdir:
+        pass                                # the work folder is reused and wiped by the next run
+    elif keep or fails:
         print("    project kept at %s" % root)
     else:
         shutil.rmtree(root, ignore_errors=True)
@@ -177,6 +259,7 @@ def run_once(path, model, keep, extra):
 def main():
     args = sys.argv[1:]
     model, runs, keep, files, extra = "haiku", 1, False, [], []
+    interactive, workdir, out = False, None, None
     i = 0
     while i < len(args):
         a = args[i]
@@ -186,16 +269,40 @@ def main():
             runs = int(args[i + 1]); i += 1
         elif a == "--keep":
             keep = True
+        elif a == "--interactive":
+            interactive = True
+        elif a == "--workdir":
+            workdir = args[i + 1]; i += 1
+        elif a == "--out":
+            out = args[i + 1]; i += 1
         elif a == "--":
             extra = args[i + 1:]; break
+        elif any(ch in a for ch in "*?"):
+            import glob
+            files.extend(sorted(glob.glob(a)))          # the Windows shell does not expand wildcards
         else:
             files.append(a)
         i += 1
+    if out:
+        class _Tee(object):                 # also write every line to a file, so a long run can be followed
+            def __init__(self, a, b):
+                self.a, self.b = a, b
+
+            def write(self, x):
+                self.a.write(x)
+                self.b.write(x)
+                self.b.flush()
+
+            def flush(self):
+                self.a.flush()
+        sys.stdout = _Tee(sys.stdout, open(out, "w", encoding="utf-8"))
+    if interactive and not workdir:
+        raise SystemExit("--interactive needs --workdir <a throwaway folder Claude Code already trusts>")
     total = passed = 0
     for path in files:
         name = os.path.basename(path)
         for n in range(runs):
-            fails, turns, cost, reply = run_once(path, model, keep, extra)
+            fails, turns, cost, reply = run_once(path, model, keep, extra, interactive, workdir)
             total += 1
             ok = not fails
             passed += ok
@@ -205,7 +312,7 @@ def main():
             if fails:
                 print("    last reply: " + reply[-400:].replace("\n", " | "))
             sys.stdout.flush()
-    print("%d of %d runs passed (model %s)" % (passed, total, model))
+    print("%d of %d runs passed (model %s%s)" % (passed, total, model, ", interactive sessions" if interactive else ""))
     sys.exit(0 if passed == total else 1)
 
 

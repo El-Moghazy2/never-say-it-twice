@@ -5,6 +5,8 @@ other, so no lock is needed; the tool hooks (see tools.py) only read, and append
 """
 from __future__ import annotations
 
+import json
+import os
 import re
 import time
 
@@ -317,6 +319,8 @@ def stop(data):
         render.render_all(root, st)
     notes = _apply_blocks(root, data, sdir, sc, text, p)
     notes += _auto_strike(root, data, sdir, sc, p, text)
+    if os.environ.get("NSIT_DEBUG"):
+        util.debug("reply " + json.dumps(last[-3500:]))
     util.debug("stop verdict=%s active=%s items=%d fails=%s tail=%r" % (
         verdict, data.get("stop_hook_active"), len(capture.parse(text)), sc.get("fails"), last[-300:]))
     if notes or b_notes:
