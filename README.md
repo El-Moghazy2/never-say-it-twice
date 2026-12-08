@@ -83,7 +83,7 @@ The code is in `solution/nsit/`, one module per concern, with a comment at the t
 
 ```bash
 python solution/tests/test_units.py     # parser, shell tokeniser, globs, secret filter
-python solution/tests/test_flow.py      # the real hooks against throwaway git repositories, about 350 checks
+python solution/tests/test_flow.py      # the real hooks against throwaway git repositories, about 440 checks
 python solution/tests/scenario.py solution/tests/scenarios/*.txt --model haiku --runs 3
 ```
 
@@ -100,3 +100,11 @@ The first two need no Claude session. The third plays scripted person lines agai
 - **A command that keeps failing becomes an instruction.** A wrong-command failure produces a lesson and a one-time redirect; if the old command later works again, the lesson is retired by itself.
 - **An instruction backed by a check.** A rule that forbids a command or an edit is enforced by the PreToolUse hook, not by repeating the text.
 - **Instructions that no longer matter are retired.** Rules end on their condition, stale paths are fixed or flagged, and ended items leave the instruction files for the archive.
+
+## Planned, not part of this entry
+
+- **Rules proposed from where the team already talks.** Optional sources, each off by default, that turn a message such as "from now on, money is integer cents" into a proposed item with its author and date as the source:
+  - a Slack channel the team picks;
+  - an email inbox or label, for decisions that arrive by mail (a client's sign-off, a lead's "we agreed that...").
+
+  A source would only propose: the person in the session confirms before anything is kept, because a channel message or an email is not something they said in the session, and anyone can write one. Each source would run as a separate component with its own credentials kept outside the project, so the plugin's hooks would still make no network call and no kept file could hold a token or an address. None of this is built; the plugin as handed in makes no network call.
