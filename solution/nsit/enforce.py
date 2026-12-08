@@ -28,6 +28,17 @@ _PROHIBIT = re.compile(r"\b(never|don'?t|do not|must not|mustn'?t|no longer|stop
                        r"banned|instead of|leave\b.{1,60}\balone|hands off|frozen|freeze|not\b)\b", re.I)
 _EDIT_VERB = re.compile(r"\b(edit|touch|modify|change|rewrite|write to|alter|update|rename|remove|delete|"
                         r"leave\b.{1,60}\balone|hands off|frozen|freeze|hand-edit)\b", re.I)
+# "never change X without Y", "do not edit X unless ...": a rule about how to edit, not a freeze of X
+_CONDITIONAL = re.compile(r"\b(without|unless|except|forget|to make|other (changes|edits)|only (if|when|after)|"
+                          r"as long as|in the same (change|commit|pr|pull request))\b", re.I)
+_LEAVE_ALONE = re.compile(r"\b(leave\b.{1,60}\balone|hands off|frozen|freeze)\b", re.I)
+# "never run X", "don't use X", "stop calling X". After "npm run" or "docker compose" the next word is
+# part of the command (the script, the subcommand), unless it is a plain English word.
+_NOT_RUN = r"\b(?:never|don'?t|do not|stop|avoid|no)\s+(?:run(?:ning)?|us(?:e|ing)|call(?:ing)?|execut(?:e|ing))\s+"
+_PLAIN_WORD = (r"(?:in|on|by|at|for|from|with|without|against|here|there|when|while|before|after|until|unless|the|"
+               r"this|that|it|them|and|or|to|as|directly|manually|locally|again|scripts?|commands?|tasks?|targets?)\b")
+_FORBIDDEN_CMD = re.compile(_NOT_RUN + r"`?([\w.@/-]+(?:\s+(?:run|compose)\s+(?!" + _PLAIN_WORD +
+                            r")[\w:.-]+|\s+[\w.-]+)?)`?", re.I)
 _KNOWN_CLI = set("""npm npx yarn pnpm pnpx bun bunx deno pip pip3 pipx poetry uv conda make cmake docker
 docker-compose kubectl helm terraform cargo go gradle mvn jest vitest pytest mocha eslint prettier tsc
 webpack vite rm curl wget sudo brew apt apt-get dnf yum gem bundle rake composer php dotnet nuget""".split())
@@ -45,7 +56,13 @@ def _split_list(raw):
 
 def _command(p):
     p = re.sub(r"\s+", " ", p).strip()
-    toks = [t for t in p.split(" ") if t][:3]
+    toks = [t for t in p.split(" ") if t][:4]          # "git push origin main" is not "git push origin feature/x"
+    # The fourth word counts only when it is part of the command: not a plain word ("npm run seed
+    # manually"), not a placeholder or an operator ("git push origin <branch>", "rm -rf x && ..."),
+    # and not what follows a flag ("npm install -g <package>"). Otherwise three words, as before.
+    if len(toks) == 4 and (re.fullmatch(_PLAIN_WORD, toks[3], re.I) or toks[2].startswith("-")
+                           or not re.fullmatch(r"[A-Za-z0-9_.:/@+-]+", toks[3])):
+        toks = toks[:3]
     if not toks or not all(re.fullmatch(r"[A-Za-z0-9_.:/@+-]+", t) for t in toks) or toks[0].startswith("-"):
         return None
     toks[0] = os.path.basename(toks[0])
@@ -74,22 +91,52 @@ def _real_command(root, cmd, text):
         return False
 
 
+def _quoted_at(text, pos):
+    """The whole `quoted` text that starts at `pos`, or "" when `pos` is not just after a backtick."""
+    if pos < 1 or text[pos - 1] != "`":
+        return ""
+    end = text.find("`", pos)
+    return text[pos:end].strip() if end > pos else ""
+
+
+_QUOTED_LIST = re.compile(r"`[^`]+`(?:(?:\s*,\s*(?:(?:or|and|nor)\s+)?|\s+(?:or|and|nor)\s+)`[^`]+`)*", re.I)
+
+
+def _quoted_list_at(text, pos):
+    """Every quoted text of a list whose first one starts at `pos`: "`npm install` or `npm ci`" -> both."""
+    m = _QUOTED_LIST.match(text, pos - 1) if pos >= 1 else None
+    return [t.strip() for t in re.findall(r"`([^`]+)`", m.group(0))] if m else []
+
+
 def _from_text(root, text):
     """Derive a matcher from the wording of a rule: "use A, never B", "never edit <path>"."""
     run, paths, instead = [], [], ""
     ticks = re.findall(r"`([^`]+)`", text)
     m = re.search(r"\buse\s+`?([\w.@/-]+(?:\s+[\w.-]+)?)`?\s*(?:,|;)?\s*(?:and\s+)?(?:never|not|instead of|rather than|no)\s+`?([\w.@/-]+)`?", text, re.I)
-    if m and m.group(2).lower() in _KNOWN_CLI:
-        run.append(m.group(2).lower())
-        instead = m.group(1)
-    for mm in re.finditer(r"\b(?:never|don'?t|do not|stop|avoid|no)\s+(?:run(?:ning)?|us(?:e|ing)|call(?:ing)?|execut(?:e|ing))\s+`?([\w.@/-]+(?:\s+[\w.-]+)?)`?", text, re.I):
-        cmd = _command(mm.group(1))
-        if cmd and (cmd.split()[0].lower() in _KNOWN_CLI or ("`" + mm.group(1) + "`") in text):
+    # the command name may end the sentence: "Use pnpm, never npm."
+    if m and m.group(2).rstrip(".").lower() in _KNOWN_CLI:
+        run.append(m.group(2).rstrip(".").lower())
+        instead = m.group(1).rstrip(".")
+    banned = []                                    # quoted commands the rule forbids
+    for mm in _FORBIDDEN_CMD.finditer(text):
+        quoted = _quoted_at(text, mm.start(1))
+        if quoted:
+            banned += _quoted_list_at(text, mm.start(1))       # "do not run `npm install` or `npm ci`": both
+        cmd = _command(quoted) if quoted else None             # "never run `git push --force`": all of it
+        if cmd and len(cmd.split()) > 2 and not _real_command(root, cmd, ""):
+            cmd = None                                         # quoted code ("`export default x`") is no command
+        if not cmd:
+            cmd = _command(re.split(r"[.,;:](?:\s|$)", mm.group(1), 1)[0])     # "Never run npm install."
+            if not (cmd and (cmd.split()[0].lower() in _KNOWN_CLI or ("`" + mm.group(1) + "`") in text)):
+                continue
+        if cmd not in run:
             run.append(cmd)
-    # a quoted command ("run `node scripts/gen.js`") is what to do instead, not something to protect
+    # a quoted command ("run `node scripts/gen.js`") is what to do instead, not something to protect;
+    # but never the command the rule itself forbids ("never run `rm -rf`")
     commands = [t.strip() for t in ticks if " " in t.strip()]
-    if commands and not instead:
-        instead = commands[0]
+    allowed = [c for c in commands if c not in banned]
+    if allowed and not instead:
+        instead = allowed[0]
     if _EDIT_VERB.search(text) and _PROHIBIT.search(text):
         for tok in ticks + re.findall(r"(?<![\w/.-])((?:[\w.@-]+/)+[\w.@*-]*|[\w@-]+\.[A-Za-z][A-Za-z0-9]{0,5})(?![\w/-])", text):
             tok = tok.strip().rstrip(".,;:")
@@ -147,7 +194,10 @@ def _validate(root, en, mode="forbid"):
     files = None
     for g in en.get("paths") or []:
         g = (g or "").replace("\\", "/").strip()
-        if not g or g[0] in "*?[{/~." or g.startswith(".claude") or scope.matches([g], "CLAUDE.md"):
+        # a dotfile (.eslintrc.json, .github/workflows/**) is a path like any other; "here", "up" and
+        # the folders of Claude and git are not
+        if not g or g[0] in "*?[{/~" or g in (".", "..", ".git") or g.startswith(("./", "../", ".claude", ".git/")) \
+                or scope.matches([g], "CLAUDE.md"):
             continue
         if files is None:
             files = scope.tracked_files(root) or []
@@ -159,6 +209,35 @@ def _validate(root, en, mode="forbid"):
             paths.append(g)
     en["run"], en["paths"] = run[:4], paths[:5]
     return bool(run or paths)
+
+
+def _no_secret(root, data, sdir, entry):
+    """A forbid / before entry, cut off before the first word the secret filter changes: "deploy.sh <value>" -> "deploy.sh"."""
+    cleaned, hits = sanitize.clean(entry, root, sdir, data, command=True)
+    if not hits and cleaned == entry:
+        return entry
+    words = []
+    for was, now in zip(entry.split(), cleaned.split()):
+        if was != now:
+            break
+        words.append(was)
+    return " ".join(words)
+
+
+def _moment_commands(root, item, text):
+    """The commands a rule is scoped to, when the rule is something to do at that moment.
+
+    Not for a lesson (it says what works) and not for a prohibition ("never push to main", "never
+    deploy without the tests"): that one is advice until a complaint turns it into a block. A rule
+    that says what comes before ("run the linter before any commit, and do not commit if it fails")
+    is a thing to do first, so it counts. And never the command the rule itself says to run.
+    """
+    if item.get("kind") == "lesson" or (_PROHIBIT.search(text) and not re.search(r"\bbefore\b", text, re.I)):
+        return []
+    quoted = [t.split() for t in re.findall(r"`([^`]+)`", text)]
+    found = [_command(c) for c in item["scope"]["commands"]]
+    return [c for c in found if c and _real_command(root, c, text)
+            and not any(shell.starts_with(q, c) for q in quoted)]
 
 
 def configure(root, data, sdir, item, raw, derive=False, ctx=None):
@@ -177,12 +256,33 @@ def configure(root, data, sdir, item, raw, derive=False, ctx=None):
     if instead:
         en["instead"] = instead[:160]
     asked = bool(forbid or before)
+    # A value inside an entry (a password given as an argument) is never kept: the entry ends before it.
+    forbid = [f for f in (_no_secret(root, data, sdir, f) for f in forbid) if f]
+    before = [b for b in (_no_secret(root, data, sdir, b) for b in before) if b]
     if not (asked or derive or en.get("mode")):
         # the one case enforced without being asked: "leave <path> alone", "do not edit <path>"
-        if not (_EDIT_VERB.search(text) and _PROHIBIT.search(text)):
+        freeze = bool(_EDIT_VERB.search(text) and _PROHIBIT.search(text))
+        complaint = bool((ctx or {}).get("repeat"))          # a complaint is handled as it always was
+        moment = [] if (freeze and complaint) else _moment_commands(root, item, text)
+        if moment:
+            # a rule for one command ("run the linter before any commit") is said when that command
+            # is about to run: one notice, and the retry goes through
+            before = moment
+        elif not freeze:
             return
+        elif not complaint:
+            # Naming a path is not asking for a freeze. Without a complaint, only a rule that ends by
+            # itself or says "leave it alone" is enforced unasked, and never one that sets a condition.
+            if _CONDITIONAL.search(text):
+                return
+            if item["until"].get("type") in (None, "none") and not _LEAVE_ALONE.search(text):
+                return
     run, paths = list(en.get("run") or []), list(en.get("paths") or [])
     mode = en.get("mode") or ""
+    if mode == "before" and forbid and not before:
+        # a notice on a whole command ("git push") must not turn into a block of that command
+        # when something narrower is forbidden later ("git push --force")
+        run, mode = [], ""
     for f in forbid:
         f = re.sub(r"^(edits?|editing|changes?|writes?)\s+(to|of|in|under)\s+", "", f, flags=re.I)
         if _looks_like_path(root, f):
@@ -228,6 +328,9 @@ def configure(root, data, sdir, item, raw, derive=False, ctx=None):
     if item.get("kind") == "lesson" and mode == "forbid":
         mode = "redirect"           # a lesson points away from a command that fails; it does not forbid it
         en["paths"] = []
+        if not en["run"]:           # no command left to point away from: the lesson is carried as text
+            en["level"], en["mode"] = "text", ""
+            return
     en["mode"] = mode
     if mode == "forbid":
         en["level"] = "block" if int(en.get("breaches") or 0) >= 2 else "notice"
@@ -244,10 +347,17 @@ def strike(root, data, sdir, st, target, raw, relax=False):
         target["enforce"].update({"level": "text", "mode": "", "breaches": 0})
         return True, None
     if not target:
-        target = adopt(root, data, sdir, st, raw.get("rule") or raw.get("replaces") or "")
+        # rule: may be the rule in new words; the line as the project wrote it is then in replaces:
+        target = adopt(root, data, sdir, st, raw.get("rule") or "") or \
+            adopt(root, data, sdir, st, raw.get("replaces") or "")
     if not target:
         return False, ("A strike named no stored item and no line of the instruction files matched. "
                        "Use op: strike with the id shown in brackets, or copy the broken rule into rule:.")
+    if (target.get("why") or "").strip().lower() in ("", "not stated"):
+        # the reason given with the complaint is the only one there is: keep it
+        why = sanitize.clean(re.sub(r"\s+", " ", raw.get("why") or "").strip()[:400], root, sdir, data)[0][:200].strip()
+        if why and why.lower() != "not stated":
+            target["why"] = why
     en = target["enforce"]
     en["breaches"] = max(int(en.get("breaches") or 0), 1) + 1      # a complaint means it happened at least twice
     en["last"] = util.today()
@@ -263,6 +373,7 @@ def strike(root, data, sdir, st, target, raw, relax=False):
 def adopt(root, data, sdir, st, quoted):
     """Take a rule the project already wrote (a line in CLAUDE.md, say) under the plugin's care, in place."""
     quoted = re.sub(r"\s+", " ", quoted or "").strip()
+    quoted = re.sub(r"^\[[^\]]{1,120}? line \d+\]\s*", "", quoted)     # copied with the handle it was shown with
     if len(quoted) < 6:
         return None
     best, score = None, 0.7
@@ -298,6 +409,8 @@ def _matches(root, data, it, tool, tool_input, segs):
         return False
     instead_segs = shell.parse(en.get("instead") or "")
     exempt = [s["argv"] for s in instead_segs if s["argv"]]
+    # "instead: git push" must not let the forbidden "git push --force" through
+    exempt = [e for e in exempt if not any(r.split()[:len(e)] == e for r in en.get("run") or [])]
     for seg in segs:
         argv = seg.get("argv") or []
         if argv and any(argv[:len(e)] == e for e in exempt):

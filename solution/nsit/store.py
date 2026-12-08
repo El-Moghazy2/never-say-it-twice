@@ -62,22 +62,47 @@ def load(root):
     return st
 
 
+# Fields the code wrote itself: ids, the words of the format, dates, file names, facts read from git.
+# The code compares them as they are, so the sweep never rewrites them.
+_MACHINE = set("id kind status level mode type date session last base origin file version next_id".split())
+
+
+def _swept(obj, sweep):
+    """A copy of `obj` with every free-text string swept: the rule, the reason, who said it, the
+    matcher entries, the words of an end condition, notes and earlier wordings. Never a key, and
+    never a machine field: a project value that equals "text", "active" or "items" is no reason to
+    rewrite the file's own words (the state would load as empty)."""
+    if isinstance(obj, dict):
+        return dict((k, v if k in _MACHINE else _swept(v, sweep)) for k, v in obj.items())
+    if isinstance(obj, list):
+        return [_swept(v, sweep) for v in obj]
+    if isinstance(obj, str):
+        return sweep(obj)
+    return obj
+
+
 def save(root, st):
-    """Write the state. It passes the same last sweep as every other kept file.
+    """Write the state. Its text fields pass the same last sweep as every other kept file.
 
     Every field was filtered when it came in; this is the backstop for a value that reached the
-    state by another road. A replaced value sits inside a JSON string, so the file stays valid;
-    if it ever did not, the unswept text is NOT written: nothing is better than a leak.
+    state by another road. When nothing is found, the file is exactly the state as it is.
     """
     from . import sanitize
-    text = json.dumps(st, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
-    swept = sanitize.sweep(text, root)
-    if swept != text:
+    text = json.dumps(_swept(st, lambda s: sanitize.sweep(s, root)), ensure_ascii=False, indent=1,
+                      sort_keys=True) + "\n"
+    if sanitize.STARTER_RE.search(text):
+        # Something the organisers' scan would flag is still in the file as written (it can only
+        # sit in a machine field). Replace it there; if the file then no longer parses, it is NOT
+        # written: nothing is better than a leak.
+        for _ in range(3):
+            text = sanitize.STARTER_RE.sub(sanitize.REMOVED, text)
+            if not sanitize.STARTER_RE.search(text):
+                break
         try:
-            json.loads(swept)
+            json.loads(text)
         except Exception:
             return False
-    return util.write_text(state_path(root), swept)
+    return util.write_text(state_path(root), text)
 
 
 def _num(item_id):

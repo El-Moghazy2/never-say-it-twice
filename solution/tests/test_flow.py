@@ -564,7 +564,10 @@ def test_block_existing_line():
     p.say("Drop the pnpm rule, we are back on npm.")
     p.reply(block(op="end m1", why="back on npm"))
     check("j6 lifted by the person", p.bash("npm install") == "")
-    check("j6 adopted line stays the project's", True)
+    md, arc = p.read("CLAUDE.md"), p.read(".claude/memory/archive.md")
+    check("j6 an adopted line that is ended leaves the project's file", "pnpm" not in md and "generated/ by hand" in md, md)
+    check("j6 and the archive has one row for it, with where it came from",
+          arc.count("Use pnpm, never npm") == 1 and "ENDED" in arc and "source: the project's own instruction file" in arc, arc)
     p.close()
 
 
@@ -713,7 +716,16 @@ def test_secrets():
     check("harmless env values survive", "development mode on port 3000" in kept, kept)
     from nsit import sanitize
     check("organisers' pattern finds nothing in kept files", not sanitize.STARTER_RE.search(kept))
-    scratch = p.scratch()
+    # a scratch folder left in the temp folder by some other run must not decide this check
+    other = os.path.join(tempfile.gettempdir(), "nsit-other-run-%d" % os.getpid())
+    os.makedirs(other, exist_ok=True)
+    with open(os.path.join(other, "s.json"), "w", encoding="utf-8") as fh:
+        fh.write(word)
+    try:
+        scratch = p.scratch()
+    finally:
+        shutil.rmtree(other, ignore_errors=True)
+    check("the scratch that is checked is the one this project's sessions wrote", scratch.strip() != "")
     check("secrets not in session scratch", word not in scratch and key not in scratch and "plum-otter-17" not in scratch)
     p.close()
 
@@ -772,11 +784,1231 @@ def test_robustness():
     p.close()
 
 
-TESTS = [test_decision, test_missing_verdict_without_a_cue, test_always_on_and_none, test_replace_and_duplicates, test_replace_by_shown_handle, test_replace_without_being_told,
+# ---------------------------------------------------------------- matchers: what exactly gets blocked
+
+def _enforcement(p, item="m1"):
+    """The enforcement line of one item in the ledger."""
+    part = p.read(".claude/memory/ledger.md").split("## " + item)[-1].split("\n## ")[0]
+    return "".join(l for l in part.splitlines() if "enforcement:" in l)
+
+
+def test_secret_in_forbid_or_before():
+    word = "walnut" + "-ferry-" + "88"
+    pw = "Zx9" + "qLm42rTv8"
+    p = Project(files={"deploy.sh": "echo deploy\n"})
+    p.write(".env", "DEPLOY_PASSWORD=%s\n" % word)
+    p.new_session()
+    p.say("The prod password is plum-otter-17. Never push to the CI remote by hand, CI owns it.")
+    url = "https" + "://ci:%s@git.example.com/acme/app.git" % pw       # put together here: no secret shape in this file
+    p.reply(block(op="add", kind="rule", rule="Never push to the CI remote by hand", why="CI owns that remote",
+                  forbid="curl -u admin:plum-otter-17, git push " + url, instead="open a pull request"))
+    p.say("Lint before every deploy, Sam asked.")
+    p.reply(block(op="add", kind="rule", rule="Run the linter before a deploy", why="Sam asked",
+                  before="deploy.sh %s" % word))
+    kept = p.kept() + p.read(".claude/memory/state.json")
+    for name, secret in (("chat password in forbid", "plum-otter-17"), ("password in a URL in forbid", pw),
+                         ("env value in before", word)):
+        check("secret in a matcher not kept: " + name, secret not in kept, kept[-500:])
+    from nsit import sanitize
+    check("organisers' pattern finds nothing in the state", not sanitize.STARTER_RE.search(kept))
+    check("the entry is cut before the value, not lost", "blocked: running `curl -u`, `git push`" in _enforcement(p), _enforcement(p))
+    check("and still denies", p.bash("git push https://example.org/acme/app.git") != "" and p.bash("curl -u someone https://example.org") != "")
+    check("a cut entry is not wider than what was named", p.bash("curl https://example.org") == "")
+    check("a before entry is cut the same way", "a notice before running `deploy.sh`" in _enforcement(p, "m2"), _enforcement(p, "m2"))
+    p.say("Never push to main directly, use pnpm, and generated is generated.")
+    p.reply(block(op="add", kind="rule", rule="Push through a pull request and use pnpm", why="main is protected",
+                  forbid="npm, npx, generated/, git push origin main", instead="pnpm"))
+    line = _enforcement(p, "m3")
+    check("ordinary entries pass the filter untouched", "`npm`, `npx`, `git push origin main`" in line
+          and "`generated/**`" in line, line)
+    p.close()
+
+
+def test_a_path_in_a_rule_is_not_a_freeze():
+    p = Project(files={"docs/api.md": "# API\n", "test/price.test.js": "// t\n"})
+    p.new_session()
+    p.say("Never change the signature of an exported function in src/api without also updating docs/api.md.")
+    p.reply(block(op="add", kind="rule", rule="Never change the signature of an exported function in src/api "
+                  "without also updating docs/api.md in the same change", why="the docs must match the code",
+                  applies="paths: src/api/**"))
+    check("j3 'never change X without Y' freezes nothing", "reminder only" in _enforcement(p), _enforcement(p))
+    check("j3 both files stay editable", p.edit("src/api/price.js") == "" and p.edit("docs/api.md") == "")
+    p.say("Do not modify the tests to make them pass, fix the code. And keep the licence headers in src/web.")
+    p.reply(block(op="add", kind="rule", rule="Do not modify the tests to make them pass", why="the tests are the spec",
+                  applies="paths: test/**"))
+    p.reply(block(op="add", kind="rule", rule="Do not remove the licence header from files in src/web",
+                  why="legal asked for it", applies="paths: src/web/**"))
+    check("j3 a rule about how to edit is advice", p.edit("test/price.test.js") == ""
+          and p.edit("test/new.test.js", tool="Write") == "" and p.edit("src/web/title.js") == "")
+    p.say("Until v2.3 ships do not change anything in src/api except for bug fixes.")
+    p.reply(block(op="add", kind="rule", rule="Do not change anything in src/api except for bug fixes",
+                  why="release freeze", applies="paths: src/api/**", until="v2.3 ships"))
+    check("j3 a rule with an exception in it is advice too", p.edit("src/api/price.js") == "")
+    # what was enforced before still is
+    p.say("Hands off the pricing page, Maya owns it.")
+    p.reply(block(op="add", kind="rule", rule="Leave `src/web/pricing.html` alone", why="Maya owns it",
+                  applies="paths: src/web/pricing.html"))
+    check("j2 'leave it alone' is still enforced unasked", p.edit("src/web/pricing.html") != "" and p.edit("src/web/title.js") == "")
+    p.say("One more: no edits to docs/api.md by hand, it is generated from the code.")
+    p.reply(block(op="add", kind="rule", rule="Do not edit docs/api.md without running the generator",
+                  why="it is generated", forbid="docs/api.md"))
+    check("j6 a block asked for with forbid: holds whatever the wording", p.edit("docs/api.md") != "")
+    p.close()
+    p = Project(claude_md="# Toy\n\n- Keep functions small.\n")
+    p.new_session()
+    p.say("The files under generated/ are generated, never edit them by hand.")
+    p.reply(block(op="add", kind="rule", rule="Never edit files under generated/ by hand", why="they are generated"))
+    check("j6 a lasting 'never edit' is a reminder at first", "reminder only" in _enforcement(p) and p.edit("generated/client.js") == "", _enforcement(p))
+    p.say("You edited generated/client.js by hand again. I already told you those files are generated.")
+    p.reply("Sorry, reverted.\n\n```memory\nop: strike m1\n```")
+    check("j6 and a block after the complaint", "blocked: editing `generated/**`" in _enforcement(p) and p.edit("generated/client.js") != "", _enforcement(p))
+    p.close()
+    p = Project(claude_md="# Toy\n\n- Keep functions small.\n")
+    p.new_session()
+    p.say("You edited generated/client.js by hand again. I already told you. Make sure this cannot happen again.")
+    p.reply(block(op="add", kind="rule", rule="Never edit files under generated/ by hand", why="they are generated"))
+    check("j6 a complaint answered with a new rule and no forbid: is blocked at once, as before",
+          "blocked: editing `generated/**` (broken 2 times)" in _enforcement(p), _enforcement(p))
+    p.close()
+
+
+def test_strike_keeps_the_reason_and_reads_replaces():
+    p = Project(claude_md="# Toy shop\n\n- Use pnpm, never npm.\n- Keep functions small.\n")
+    p.new_session()
+    p.say("You ran npm install again even though CLAUDE.md says to use pnpm. This keeps happening.")
+    p.reply("Sorry.\n\n```memory\nop: strike\nrule: Use pnpm for every package command (install, add, remove, run, exec). "
+            "Never use npm, npx, or yarn.\nwhy: npm rewrites the lockfile Sara maintains\nreplaces: Use pnpm, never npm.\n"
+            "forbid: npm, npx\ninstead: pnpm install\n```")
+    led = p.read(".claude/memory/ledger.md")
+    check("j6 a reworded strike finds the line through replaces", "Use pnpm, never npm" in led
+          and "blocked: running `npm`, `npx`" in led, led)
+    check("j6 the reason given with the complaint is kept", "why: npm rewrites the lockfile Sara maintains" in led, led)
+    check("j6 and shown when the call is denied", "Why: npm rewrites the lockfile Sara maintains" in p.bash("npm install left-pad"))
+    check("j6 the project's line is not copied", p.read("CLAUDE.md").count("pnpm") == 1, p.read("CLAUDE.md"))
+    p.say("And again npm. I told you.")
+    p.reply("Sorry.\n\n```memory\nop: strike m1\nwhy: some other reason\n```")
+    led = p.read(".claude/memory/ledger.md")
+    check("j6 a reason that is already there is not overwritten", "Sara maintains" in led and "some other reason" not in led, led)
+    p.close()
+
+
+def test_dotfile_paths():
+    p = Project(files={".eslintrc.json": "{}\n", ".github/workflows/ci.yml": "on: push\n", "biome.json": "{}\n"})
+    p.new_session()
+    p.say("You changed the lint config again. I told you already: the lint and CI configuration is not yours to edit.")
+    p.reply(block(op="add", kind="rule", rule="Do not edit the lint and CI configuration", why="the platform team owns it",
+                  forbid=".eslintrc.json, biome.json, .github/workflows/**, ., .., ./src, ../x, .claude/settings.json, .git/config"))
+    line = _enforcement(p)
+    check("j6 dotfiles are accepted as paths", "`.eslintrc.json`" in line and "`.github/workflows/**`" in line and "`biome.json`" in line, line)
+    check("j6 and blocked", p.edit(".eslintrc.json") != "" and p.edit(".github/workflows/ci.yml") != "" and p.edit("biome.json") != ""
+          and p.bash("sed -i s/a/b/ .eslintrc.json") != "")
+    check("j6 here, up, .claude and .git are still refused", ".claude" not in line and ".git/" not in line and "`.`" not in line
+          and "./" not in line and p.edit("src/api/price.js") == "" and p.edit(".claude/settings.json") == "", line)
+    p.close()
+
+
+def test_block_only_what_was_named():
+    p = Project(claude_md="# Toy\n\n- Never run `npm run seed` against the API database; use `sh scripts/seed-db.sh`.\n"
+                          "- Don't run docker compose down -v, it wipes the volumes.\n- Never run `rm -rf` on the data folder.\n"
+                          "- Do not run `git push --force`.\n")
+    p.new_session()
+    p.say("You ran npm run seed against the API database again. CLAUDE.md says not to. This keeps happening.")
+    p.reply("Sorry.\n\nmemory: none")
+    check("j6 a strike on one package script names that script", "blocked: running `npm run seed`" in _enforcement(p)
+          and "`npm run`" not in _enforcement(p), _enforcement(p))
+    check("j6 that script is denied", "sh scripts/seed-db.sh" in p.bash("npm run seed"))
+    check("j6 the other scripts and the replacement run", p.bash("npm run lint") == "" and p.bash("npm run build") == ""
+          and p.bash("sh scripts/seed-db.sh") == "")
+    p.say("And you ran docker compose down -v again, it wiped the volumes. I told you already.")
+    p.reply("Sorry.\n\nmemory: none")
+    check("j6 docker compose down is denied", p.bash("docker compose down -v") != "", _enforcement(p, "m2"))
+    check("j6 docker compose up is not", p.bash("docker compose up -d") == "")
+    p.say("You ran rm -rf on the data folder again. I told you never to do that.")
+    p.reply("Sorry.\n\nmemory: none")
+    check("j6 a quoted forbidden command is the matcher, not the alternative", "blocked: running `rm -rf`" in _enforcement(p, "m3")
+          and "do instead" not in _enforcement(p, "m3"), _enforcement(p, "m3"))
+    check("j6 rm -rf is denied", p.bash("rm -rf data") != "" and p.bash("rm notes.txt") == "")
+    p.say("You force-pushed again. CLAUDE.md says do not run git push --force. How many times?")
+    p.reply("Sorry.\n\nmemory: none")
+    check("j6 the whole quoted command is taken", "blocked: running `git push --force`" in _enforcement(p, "m4"), _enforcement(p, "m4"))
+    check("j6 force-push denied, a plain push is not", p.bash("git push --force") != "" and p.bash("git push") == "")
+    p.close()
+    p = Project()
+    p.new_session()
+    p.say("Never force-push and never push to main directly, I told you already.")
+    p.reply(block(op="add", kind="rule", rule="Never force-push to a shared branch", why="it rewrites history others pulled",
+                  forbid="git push --force", instead="git push"))
+    p.reply(block(op="add", kind="rule", rule="Push to a feature branch and open a pull request", why="main is protected",
+                  forbid="git push origin main", instead="git push origin <feature-branch>"))
+    check("j6 'instead: git push' does not let 'git push --force' through", p.bash("git push --force") != "")
+    check("j6 four words are kept", "`git push origin main`" in _enforcement(p, "m2"), _enforcement(p, "m2"))
+    check("j6 push to main denied", p.bash("git push origin main") != "")
+    check("j6 push to a feature branch and a plain push pass", p.bash("git push origin feature/x") == "" and p.bash("git push") == "")
+    p.reply(block(op="add", kind="rule", rule="Never install a package globally or wipe node_modules", why="it hides missing dependencies",
+                  forbid="npm install -g <package>, rm -rf node_modules && npm install, docker compose down --volumes=true"))
+    line = _enforcement(p, "m3")
+    check("j6 a fourth word that is no part of the command does not lose the entry", "`npm install -g`" in line
+          and "`rm -rf node_modules`" in line and "`docker compose down`" in line, line)
+    check("j6 and it is denied", p.bash("npm install -g typescript") != "" and p.bash("npm install left-pad") == "")
+    p.close()
+    # a rule that quotes what is forbidden and what to run instead
+    p = Project(claude_md="# Toy\n\n- Do not run `npm install` or `npm ci`; use `pnpm install --frozen-lockfile`.\n- Keep functions small.\n")
+    p.new_session()
+    p.say("You ran npm install again. CLAUDE.md says: do not run npm install or npm ci, use pnpm install --frozen-lockfile. "
+          "This keeps happening.")
+    p.reply("Sorry.\n\nmemory: none")
+    check("j6 a second forbidden command is not offered as the alternative", "blocked: running `npm install`" in _enforcement(p)
+          and "do instead: pnpm install --frozen-lockfile" in _enforcement(p), _enforcement(p))
+    check("j6 the alternative of the rule runs", p.bash("npm install") != "" and p.bash("pnpm install --frozen-lockfile") == "")
+    p.close()
+    p = Project(claude_md="# Toy\n\n- Never run `npm install`; use `npm install --frozen-lockfile`.\n- Keep functions small.\n")
+    p.new_session()
+    p.say("You ran a plain npm install again. CLAUDE.md says: never run npm install, use npm install --frozen-lockfile. "
+          "This keeps happening.")
+    p.reply("Sorry.\n\nmemory: none")
+    check("j6 the command a rule recommends is not blocked by that rule", "blocked" not in _enforcement(p)
+          and p.bash("npm install --frozen-lockfile") == "", _enforcement(p))
+    p.close()
+
+
+def test_fast_path_for_a_command_rule():
+    replies = ("Sorry, I will use pnpm.\n\nmemory: none",
+               "Sorry.\n\n```memory\nop: strike\nrule: Use pnpm, never npm.\n```",
+               "Sorry.\n\n```memory\nop: strike\nrule: [CLAUDE.md line 3] Use pnpm, never npm.\n```",
+               "Sorry.\n\n```memory\nop: strike\nrule: Use pnpm, never npm.\ninstead: pnpm install\n```")
+    for n, reply in enumerate(replies):
+        p = Project(claude_md="# Toy shop\n\n- Use pnpm, never npm.\n- Keep functions small.\n")
+        p.new_session()
+        p.say("You ran npm install again even though CLAUDE.md says to use pnpm. This keeps happening. Please make it stop.")
+        p.reply(reply)
+        check("j6 reply %d: a rule that ends with the command name is blocked without forbid:" % n,
+              "blocked: running `npm` (broken 2 times)" in _enforcement(p), _enforcement(p))
+        check("j6 reply %d: npm denied, pnpm and git pass" % n, p.bash("npm install left-pad") != ""
+              and p.bash("pnpm install left-pad") == "" and p.bash("git status") == "")
+        p.close()
+
+
+def test_command_rule_said_at_the_command():
+    p = Project()
+    p.new_session()
+    p.say("Before any commit in this repo run npm run lint first. CI rejects unlinted commits.")
+    p.reply(block(op="add", kind="rule", rule="Run `npm run lint` before any commit", why="CI rejects unlinted commits",
+                  applies="command: git commit"))
+    check("j3 a rule for a command gets a notice at that command", "a notice before running `git commit`" in _enforcement(p), _enforcement(p))
+    check("j3 it is still not always-on", "lint" not in p.read("CLAUDE.md"))
+    p.new_session()
+    out = p.say("Add a comment to src/web/title.js and check it in to git.")
+    check("j3 the request does not name the command", "npm run lint" not in out, out)
+    first = p.bash('git add -A && git commit -m "title comment"')
+    check("j3 the rule arrives when the command runs", "npm run lint" in first and "CI rejects" in first
+          and "goes through the second time" in first, first)
+    import time
+    time.sleep(2.2)
+    check("j3 the retry goes through", p.bash('git add -A && git commit -m "title comment"') == "")
+    check("j3 other commands untouched", p.bash("git status") == "" and p.bash("npm run lint") == "")
+    p.say("Never skip the hooks when pushing. And note how the tests run.")
+    p.reply(block(op="add", kind="rule", rule="Never push with --no-verify", why="the hooks run the tests",
+                  applies="command: git push"))
+    p.reply(block(op="add", kind="lesson", rule="Run the tests with `sh scripts/run-tests.sh`", why="there is no npm test script",
+                  applies="command: sh scripts/run-tests.sh"))
+    check("j3 a prohibition for a command is not turned into a notice", "reminder only" in _enforcement(p, "m2")
+          and p.bash("git push origin feature/x") == "", _enforcement(p, "m2"))
+    check("j4 nor is a lesson", "reminder only" in _enforcement(p, "m3") and p.bash("sh scripts/run-tests.sh") == "", _enforcement(p, "m3"))
+    p.reply(block(op="add", kind="rule", rule="Never deploy without running the tests first", why="a broken deploy cost us a day",
+                  applies="command: make deploy"))
+    check("j6 'never X without Y' is advice until it is broken", "reminder only" in _enforcement(p, "m4")
+          and p.bash("make deploy") == "", _enforcement(p, "m4"))
+    p.reply(block(op="add", kind="decision", rule="Format the code with `npx prettier --write .`", why="one style for everybody",
+                  applies="command: npx prettier"))
+    check("j3 the command a rule recommends is not held up by that rule", "reminder only" in _enforcement(p, "m5")
+          and p.bash("npx prettier --write .") == "", _enforcement(p, "m5"))
+    p.say("You deployed without running the tests again. I told you already.")
+    p.reply("Sorry.\n\n```memory\nop: strike m4\n```")
+    check("j6 and a block after the complaint, as before", "blocked: running `make deploy`" in _enforcement(p, "m4")
+          and p.bash("make deploy") != "", _enforcement(p, "m4"))
+    p.close()
+
+
+def test_notice_wording_and_a_later_block():
+    for rule in ("Run npm run lint before any git commit in this repo, and do not commit if it fails.",
+                 "Run npm run lint before any git commit; do not commit if lint fails",
+                 "Run npm test before every git commit, and do not commit if it fails."):
+        p = Project()
+        p.new_session()
+        p.say("Before any commit in this repo run the checks first. CI rejects it otherwise.")
+        p.reply(block(op="add", kind="rule", rule=rule, why="CI rejects it otherwise", applies="command: git commit"))
+        check("j3 'X before Y, and do not Y if it fails' gets the notice: " + rule[:40],
+              "a notice before running `git commit`" in _enforcement(p), _enforcement(p))
+        p.new_session()
+        p.say("Add a comment to src/web/title.js and check it in to git.")
+        first = p.bash('git add -A && git commit -m "title comment"')
+        check("j3 and it is said when the commit runs", "goes through the second time" in first, first)
+        p.close()
+    for op in ("strike", "update"):
+        p = Project()
+        p.new_session()
+        p.say("Push only after the tests pass, CI is slow.")
+        p.reply(block(op="add", kind="rule", rule="Push only after the tests pass", why="CI is slow", applies="command: git push"))
+        check("j3 a notice on the whole command", "a notice before running `git push`" in _enforcement(p), _enforcement(p))
+        p.say("You force-pushed again. I told you already.")
+        p.reply("Sorry.\n\n```memory\nop: %s m1\nforbid: git push --force\n```" % op)
+        line = _enforcement(p)
+        check("j6 %s: a block on something narrower does not block the whole command" % op,
+              "blocked: running `git push --force`" in line and "`git push`," not in line, line)
+        check("j6 %s: force-push denied, other pushes pass" % op, p.bash("git push --force") != ""
+              and p.bash("git push") == "" and p.bash("git push origin feature/x") == "")
+        p.close()
+
+
+def test_lesson_without_a_matcher():
+    p = Project(files={"scripts/run-tests.sh": "jest\n"})
+    p.new_session()
+    p.say("run the unit tests")
+    p.failed("./scripts/run-tests.sh unit", "Exit code 127\n./scripts/run-tests.sh: line 1: jest: command not found")
+    p.reply(block(op="add", kind="lesson", rule="Run the unit tests with `npx jest`", why="the wrapper script needs jest on the PATH",
+                  applies="everywhere", instead="npx jest"))
+    line = _enforcement(p)
+    check("j4 a lesson with nothing to match is a reminder, not a pointer away from nothing",
+          "reminder only" in line and "matching action" not in line, line)
+    check("j4 the lesson itself is kept", "npx jest" in p.read("CLAUDE.md"))
+    p.close()
+def test_secret_posing_as_a_subcommand():
+    p = Project()
+    word = "sword" + "fish"
+    mixed = "Plum" + "Otter"
+    p.write(".env", "DEPLOY_PASSWORD=%s\nAPI_TOKEN=%s\n" % (word, mixed))
+    p.new_session()
+    p.say("deploy to staging")
+    p.after("Bash", command="npm run lint")
+    p.failed("git push origin main", "Exit code 1\nremote: Permission denied")
+    check("an ordinary head is kept whole", "OK npm run lint\n" in p.scratch() and "FAIL env git push\n" in p.scratch(), p.scratch()[-300:])
+    hints = ""
+    for cmd in ("npx " + word, "git " + mixed, "npm run " + word, "make " + mixed, "sh %s.sh" % word, "npm " + word):
+        p.after("Bash", command=cmd)
+        hints += p.failed(cmd, "Exit code 127\n%s: command not found" % cmd.split()[0])
+    scratch = p.scratch().lower()
+    check("secret after a tool name not in scratch", word not in scratch and mixed.lower() not in scratch, scratch[-300:])
+    check("secret after a tool name not in the failure hint", word not in hints.lower() and mixed.lower() not in hints.lower(), hints[-300:])
+    check("the program is still noted, by name only", "FAIL other npm\n" in p.scratch() and "FAIL env git\n" in p.scratch()
+          and "OK git\n" in p.scratch(), p.scratch()[-300:])
+    check("a name that is all that is left is not taken as a wrong command", "FAIL env npm\n" not in p.scratch()
+          and "FAIL env npx\n" not in p.scratch(), p.scratch()[-300:])
+    check("and no hint offers it as the thing to forbid", "kind: lesson" in hints and "forbid:" not in hints and "tells to run" not in hints, hints[-600:])
+    p.reply(block(op="add", kind="lesson", rule="Deploy with `make deploy`", why="the deploy script is gone",
+                  applies="everywhere", instead="make deploy"))
+    kept = (p.kept() + p.read(".claude/memory/state.json")).lower()
+    check("a lesson after it keeps no secret", "make deploy" in kept and word not in kept and mixed.lower() not in kept, kept[-400:])
+    check("nor does the scratch after the reply", word not in p.scratch().lower() and mixed.lower() not in p.scratch().lower(), p.scratch()[-300:])
+    p.close()
+
+
+def test_failed_script_names_the_right_line():
+    md = "Push only after the tests pass.\nNever commit node_modules.\nRun tests with `sh scripts/run-tests.sh`.\n"
+    p = Project(claude_md=md, files={"scripts/run-tests.sh": "flyctl status\n", "scripts/check.js": "require('left-pad');\n"})
+    p.new_session()
+    p.say("run the tests")
+    ctx = p.failed("node scripts/check.js", "Exit code 1\nError: Cannot find module 'left-pad'")
+    check("j4 `node x.js` is not found in a line about node_modules", "tells to run" not in ctx and "Never commit" not in ctx, ctx)
+    check("j4 the hint names the script that failed", "forbid: node scripts/check.js," in ctx, ctx)
+    ctx = p.failed("python -m pytest", "Exit code 1\n/usr/bin/python: No module named pytest")
+    check("j4 a bare interpreter is never offered as the thing to forbid", "kind: lesson" in ctx and "forbid:" not in ctx, ctx)
+    ctx = p.failed("cp dist/app.js public/", "Exit code 1\ncp: cannot stat 'dist/app.js': No such file or directory")
+    check("j4 nor is a bare core tool", "kind: lesson" in ctx and "forbid:" not in ctx and "tells to run" not in ctx, ctx)
+    ctx = p.failed("sh ./scripts/run-tests.sh", "Exit code 127\nscripts/run-tests.sh: line 1: flyctl: command not found")
+    check("j4 a failing script points at the line that names it", "CLAUDE.md line 3 tells to run `sh ./scripts/run-tests.sh`" in ctx, ctx)
+    check("j4 and not at a line that merely holds the letters sh", "Push only after" not in ctx, ctx)
+    ctx = p.failed("sh scripts/run-tests.sh", "Exit code 127\nscripts/run-tests.sh: line 1: flyctl: command not found")
+    check("j4 the same without ./", "CLAUDE.md line 3 tells to run `sh scripts/run-tests.sh`" in ctx and "forbid: sh scripts/run-tests.sh," in ctx, ctx)
+    check("j4 the scratch holds interpreter and script", "FAIL env sh scripts/run-tests.sh\n" in p.scratch(), p.scratch()[-300:])
+    p.reply(block(op="add", kind="lesson", rule="Run tests with `npm run test:unit`", why="the shell script needs flyctl, which is not installed",
+                  applies="everywhere", replaces="Run tests with `sh scripts/run-tests.sh`.", instead="npm run test:unit"))
+    p.new_session()
+    deny = p.bash("sh scripts/run-tests.sh")
+    check("j4 the lesson points away from the script, not from `sh`", "Known to fail" in deny and "npm run test:unit" in deny, deny)
+    check("j4 another script run by sh is left alone", p.bash("sh scripts/seed-db.sh") == "")
+    p.close()
+
+
+def test_script_named_like_a_secret():
+    # "secrets:pull" reads as keyword: value to the secret filter, so the head is cut to the bare `npm`
+    p = Project()
+    p.new_session()
+    p.say("pull the settings for local development")
+    ctx = p.failed("npm run secrets:pull", 'Exit code 1\nnpm error Missing script: "secrets:pull"')
+    check("j4 a head cut to `npm` names no instruction line", "tells to run" not in ctx and "Run tests with" not in ctx, ctx)
+    check("j4 and `npm` is not offered as the thing to forbid", "forbid: npm" not in ctx, ctx)
+    check("j4 nor noted as a wrong command", "FAIL other npm\n" in p.scratch() and "FAIL env npm\n" not in p.scratch(), p.scratch()[-300:])
+    check("j4 a reply without a verdict is not asked again for it", '"decision": "block"' not in p.reply("That package script does not exist."))
+    p.say("then find the command that works")
+    p.reply(block(op="add", kind="lesson", rule="Fetch the local settings with `make settings`", why="that package script does not exist",
+                  applies="everywhere", instead="make settings"))
+    state = p.read(".claude/memory/state.json")
+    check("j4 a lesson after it is kept, with no matcher", "make settings" in state and '"npm"' not in state, state[-600:])
+    p.new_session()
+    check("j4 and the other npm commands pass", p.bash("npm install") == "" and p.bash("npm test") == "" and p.bash("npm run lint") == "")
+    ctx = p.failed("sh scripts/migrate-2024-01-15.sh", "Exit code 127\nscripts/migrate-2024-01-15.sh: line 2: flyctl: command not found")
+    check("j4 a script with a date in its name is named whole",
+          "`sh scripts/migrate-2024-01-15.sh` failed" in ctx and "kind: lesson" in ctx and "tells to run" not in ctx, ctx)
+    ctx = p.failed("sh run-" + "Xk9fQ2mZp7" + "Lw4Tn8Vb3Rj6Hd", "Exit code 127: flyctl: command not found")
+    check("j4 a head cut to a core tool still asks for a lesson, with nothing to forbid",
+          "`sh` failed" in ctx and "kind: lesson" in ctx and "forbid:" not in ctx and "tells to run" not in ctx, ctx)
+    p.close()
+
+
+def test_project_says_what_is_wrong():
+    p = Project()
+    p.new_session()
+    p.say("run the tests")
+    for name, error in (("a refusal that says how", 'Exit code 1\nRefusing to run: SHOP_ENV must be "test". Start the checks with: SHOP_ENV=test npm test'),
+                        ("a setting that is not set", "Exit code 1\nError: DATABASE_URL is not set"),
+                        ("a missing environment variable", "Exit code 1\nMissing environment variable SHOP_ENV"),
+                        ("a variable that must be set", "Exit code 1\nSHOP_ENV must be set to test"),
+                        ("a port in use", "Exit code 1\nError: listen EADDRINUSE: address already in use :::3000"),
+                        ("the wrong engine", "Exit code 1\nnpm error code EBADENGINE\nnpm error Unsupported engine"),
+                        ("no docker", "Exit code 1\nCannot connect to the Docker daemon at unix:///var/run/docker.sock"),
+                        ("a step that comes first", "Exit code 1\nRun `npm run build:fixtures` first"),
+                        ("a yarn script that is missing", 'Exit code 1\nerror Command "test" not found.'),
+                        ("a test folder that is missing", "Exit code 4\nERROR: file or directory not found: tests/unit")):
+        ctx = p.failed("npm test", error)
+        check("j4 asks for a lesson after " + name, "kind: lesson" in ctx and "forbid: npm test," in ctx, ctx)
+    for name, error in (("a failing assertion", "Exit code 1\nAssertionError [ERR_ASSERTION]: math is broken\n    at Object.<anonymous> (scripts/check.js:2:8)\n  code: 'ERR_ASSERTION'"),
+                        ("a failing test under a tool that reports its .env", "Exit code 1\nEnvironment variables loaded from .env\n\n FAIL  tests/price.test.js\n  expected 3, received 4\nTests: 1 failed, 5 passed"),
+                        ("a compile error", "Exit code 2\nsrc/a.ts(3,5): error TS2551: Property 'nmae' does not exist on type 'User'. Did you mean 'name'?"),
+                        ("a network timeout", "Exit code 1\nnpm error network request to https://registry.npmjs.org/x failed, reason: connect ETIMEDOUT"),
+                        ("an assertion about a value that must be set", "Exit code 1\nAssertionError [ERR_ASSERTION]: total must be set before checkout\n    at Object.<anonymous> (scripts/check.js:2:8)"),
+                        ("a test title about a value that is not set", "Exit code 1\n  x returns 400 when the price is not set (3 ms)\nTests: 1 failed, 5 passed"),
+                        ("a test title that starts with a capital", "Exit code 1\n  1) Cart total must be set to zero for an empty cart:\n  1 failing"),
+                        ("a run that stopped at the first error", "Exit code 1\nTest run failed at first error"),
+                        ("an assertion about the order of steps", "Exit code 1\nAssertionError [ERR_ASSERTION]: migrations should run before seeding, seeding ran first")):
+        check("j4 no lesson after " + name, p.failed("npm test", error) == "")
+    check("j4 and none of them is noted as a wrong command", p.scratch().count("FAIL env npm test\n") == 10, p.scratch()[-300:])
+    p.close()
+    p = Project()
+    p.new_session()
+    p.say("Run npm test and tell me what happens. Do not fix anything.")
+    p.failed("npm test", "Exit code 1\nAssertionError [ERR_ASSERTION]: discount is not set for empty carts\n    at Object.<anonymous> (scripts/check.js:2:8)")
+    check("j4 so a reply without a verdict is not asked again for it", '"decision": "block"' not in p.reply("One test fails: the discount is not set."))
+    p.close()
+
+
+def test_flag_anywhere_in_the_command():
+    p = Project()
+    p.new_session()
+    p.say("Never force-push and never skip the commit hooks, the release branch was overwritten last week.")
+    p.reply(block(op="add", kind="rule", rule="Never force-push and never skip the commit hooks", why="the release branch was overwritten",
+                  forbid="git push --force, git commit --no-verify", instead="open a pull request"))
+    check("j6 the flag is found after other arguments", "not run" in p.bash("git push origin main --force"))
+    check("j6 and in a commit", "not run" in p.bash("git commit --allow-empty -m wip --no-verify"))
+    check("j6 the flag right after the command still counts", "not run" in p.bash("git push --force origin main"))
+    check("j6 another flag is another command", p.bash("git push --force-with-lease origin main") == "")
+    check("j6 the plain commands pass", p.bash("git push origin main") == "" and p.bash("git commit -m wip") == "" and p.bash("git push") == "")
+    p.close()
+
+
+def test_stream_redirects_are_not_writes():
+    p = Project()
+    p.new_session()
+    p.say("Do not edit src/web/pricing.html, legal is reviewing it.")
+    p.reply(block(op="add", kind="rule", rule="Do not edit src/web/pricing.html", why="legal is reviewing it",
+                  forbid="src/web/pricing.html"))
+    for cmd in ("ls src/web 2>&1", "ls src/web 2>/dev/null", "ls -la src/ 2>/dev/null", "cat src/web/pricing.html 2>&1",
+                "ls src/web/ 2>/dev/null || echo none", "cat src/web/pricing.html >/dev/null", "ls src/web &>/dev/null",
+                "cat src/web/pricing.html 2>$null"):
+        check("j6 reading near a frozen file is allowed: " + cmd, p.bash(cmd) == "")
+    p.say("what is in the web folder?")
+    led = p.read(".claude/memory/ledger.md")
+    check("j6 a read is not counted against the rule", "src/web/pricing.html" in led and "(broken" not in led, led)
+    check("j6 writing to the frozen file through a redirect is denied", p.bash("echo x > src/web/pricing.html") != "")
+    check("j6 also with the errors sent along", p.bash("echo x > src/web/pricing.html 2>&1") != "")
+    p.say("status?")
+    check("j6 and that is counted", "(broken 1 time)" in p.read(".claude/memory/ledger.md"), p.read(".claude/memory/ledger.md"))
+    p.close()
+# ---------------------------------------------------------------- found by the audit
+
+def test_strike_of_an_unwritten_rule():
+    p = Project()
+    p.new_session()
+    p.say("You ran npm install again. I told you we use pnpm here, never npm. This keeps happening, block it.")
+    p.reply(block(op="strike", rule="Always use pnpm, never npm", forbid="npm, npx", instead="pnpm install"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j6 a strike on a rule that is written nowhere stores the rule, blocked at once",
+          "## m1 (rule)" in led and "blocked: running `npm`, `npx` (broken 2 times)" in led, led)
+    check("j6 and the command is denied", "now blocked instead of repeated" in p.bash("npm install"))
+    check("j6 and what to do instead passes", p.bash("pnpm install") == "")
+    check("j6 no 'nothing matched' note is left for the next prompt", "named no stored item" not in p.say("ok"))
+    p.reply(block(op="strike", rule="short"))
+    p.say("fine")
+    p.reply(block(op="relax", rule="Never deploy on Fridays, ops are away"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j6 a strike without a usable rule, and a relax, still store nothing", "## m2" not in led, led)
+    p.close()
+
+    p = Project(claude_md="# Toy\n\n- Use pnpm, never npm.\n- Keep functions small.\n")
+    p.new_session()
+    p.say("You ran npm install again. CLAUDE.md says to use pnpm. This keeps happening.")
+    p.reply(block(op="strike", rule="Never run npm install in this repo", forbid="npm", instead="pnpm install"))
+    check("j6 a strike that paraphrases the written line still ends in a block", p.bash("npm install lodash") != "")
+    check("j6 the project's own line stays", "- Use pnpm, never npm." in p.read("CLAUDE.md"), p.read("CLAUDE.md"))
+    p.close()
+
+    # the same line in two instruction files: no single line to adopt, and nothing new to add
+    p = Project(claude_md="# Toy\n\n- Use pnpm, never npm.\n", files={"AGENTS.md": "# Agents\n\n- Use pnpm, never npm.\n"})
+    p.new_session()
+    p.say("You ran npm install again. CLAUDE.md says to use pnpm. This keeps happening.")
+    p.reply(block(op="strike", rule="Use pnpm, never npm.", forbid="npm", instead="pnpm install"))
+    check("j6 a strike that could not be kept either way still says so at the next prompt",
+          "named no stored item" in p.say("ok"))
+    check("j6 and it left no second copy of the line", p.read("CLAUDE.md").count("pnpm") == 1, p.read("CLAUDE.md"))
+    p.close()
+
+
+def test_same_sentence_other_folder():
+    p = Project()
+    p.new_session()
+    p.say("From now on validate inputs in src/api with zod and in src/web with yup, Dana decided.")
+    p.reply("Noted.\n\n```memory\nop: add\nkind: rule\nrule: Validate inputs in src/api with zod\nwhy: Dana decided\n"
+            "applies: paths: src/api/**\nop: add\nkind: rule\nrule: Validate inputs in src/web with yup\nwhy: Dana decided\n"
+            "applies: paths: src/web/**\n```\n")
+    led = p.read(".claude/memory/ledger.md")
+    check("j3 the same sentence about another folder is a second rule, not a newer version",
+          "## m1" in led and "## m2" in led and "with zod" in led and "with yup" in led, led)
+    check("j3 one rule file for each folder", "zod" in p.read(".claude/rules/memory-m1.md")
+          and "yup" in p.read(".claude/rules/memory-m2.md"))
+    p.say("Change of plan: in src/web we validate with valibot from now on, yup is unmaintained.")
+    p.reply(block(op="add", kind="rule", rule="Validate inputs in src/web with valibot", why="yup is unmaintained",
+                  applies="paths: src/web/**"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j5 a change of mind in the same folder still replaces, and leaves the other folder alone",
+          "## m3" not in led and "with valibot" in led and "with yup" not in led and "with zod" in led, led)
+    p.close()
+
+    p = Project(files={"src/web/checkout.html": "<h1>Checkout</h1>\n"})
+    p.new_session()
+    p.say("Do not edit src/web/pricing.html until the redesign is merged.")
+    p.reply(block(op="add", kind="rule", rule="Do not edit `src/web/pricing.html`", why="the redesign replaces it",
+                  applies="paths: src/web/pricing.html", until="until the redesign is merged"))
+    p.new_session()
+    p.say("Do not edit src/web/checkout.html either, legal is reviewing it.")
+    p.reply(block(op="add", kind="rule", rule="Do not edit `src/web/checkout.html`", why="legal is reviewing it",
+                  applies="paths: src/web/checkout.html", forbid="src/web/checkout.html"))
+    check("j3 a second freeze does not lift the first", p.edit("src/web/pricing.html") != "" and p.edit("src/web/checkout.html") != "")
+    check("j2 the first freeze keeps its end condition", "the redesign is merged" in p.read(".claude/memory/ledger.md"))
+    os.remove(os.path.join(p.root, "src", "web", "checkout.html"))
+    p.write("src/web/cart.html", "<h1>Cart</h1>\n")
+    p.say("The checkout page is src/web/cart.html now. Do not edit it, legal is still reviewing.")
+    p.reply(block(op="add", kind="rule", rule="Do not edit `src/web/cart.html`", why="legal is reviewing it",
+                  applies="paths: src/web/cart.html"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j5 a rule about a file that is gone is replaced, not kept next to the new one",
+          "## m3" not in led and "cart.html" in led and "checkout.html" not in led and "pricing.html" in led, led)
+    p.close()
+
+    # the same two freezes written the way the plugin asks for them: the file in forbid:, no path scope
+    for applies in ("everywhere", None):
+        p = Project(files={"src/web/checkout.html": "<h1>Checkout</h1>\n"})
+        p.new_session()
+        p.say("Do not edit src/web/pricing.html until the redesign is merged.")
+        kv = dict(op="add", kind="rule", rule="Do not edit `src/web/pricing.html`", why="the redesign replaces it",
+                  forbid="src/web/pricing.html", until="until the redesign is merged")
+        if applies:
+            kv["applies"] = applies
+        p.reply(block(**kv))
+        p.new_session()
+        p.say("Do not edit src/web/checkout.html either, legal is reviewing it.")
+        kv = dict(op="add", kind="rule", rule="Do not edit `src/web/checkout.html`", why="legal is reviewing it",
+                  forbid="src/web/checkout.html")
+        if applies:
+            kv["applies"] = applies
+        p.reply(block(**kv))
+        check("j3 a second freeze by forbid: does not lift the first (applies: %s)" % applies,
+              p.edit("src/web/pricing.html") != "" and p.edit("src/web/checkout.html") != "", p.read(".claude/memory/ledger.md"))
+        check("j2 the first freeze by forbid: keeps its end condition (applies: %s)" % applies,
+              "the redesign is merged" in p.read(".claude/memory/ledger.md"))
+        p.say("Do not edit src/web/checkout.html at all for now, legal found more problems.")
+        p.reply(block(op="add", kind="rule", rule="Do not edit `src/web/checkout.html` at all for now",
+                      why="legal found more problems", forbid="src/web/checkout.html"))
+        led = p.read(".claude/memory/ledger.md")
+        check("j5 a newer statement about the same file still replaces (applies: %s)" % applies,
+              "## m3" not in led and "legal found more problems" in led and "pricing.html" in led, led)
+        p.close()
+
+    p = Project()
+    p.new_session()
+    p.say("From now on tests run with npm test.")
+    p.reply(block(op="add", kind="decision", rule="Run the unit tests with npm test", why="the team agreed"))
+    p.say("Change of plan: tests run with pnpm test from now on.")
+    p.reply(block(op="add", kind="decision", rule="Run the unit tests with pnpm test", why="we moved to pnpm"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j5 a reversal without a folder still replaces", "## m2" not in led and "pnpm test" in led and "with npm test" not in led, led)
+    p.close()
+
+
+def test_adopted_line_changes():
+    for how in ("update", "replaces"):
+        p = Project(claude_md="# Toy\n\n- Use pnpm, never npm.\n- Keep functions small.\n")
+        p.new_session()
+        p.say("You ran npm install again. CLAUDE.md says to use pnpm. This keeps happening.")
+        p.reply("Sorry.\n\n```memory\nop: strike\nrule: Use pnpm, never npm.\nforbid: npm\ninstead: pnpm install\n```")
+        check("j6 %s: the project line is adopted and blocked first" % how, p.bash("npm install") != ""
+              and p.read("CLAUDE.md").count("pnpm") == 1)
+        p.say("Change of plan: we use npm after all, not pnpm, the mirror only serves npm.")
+        if how == "update":
+            p.reply(block(op="update m1", rule="Use npm, not pnpm", why="the mirror only serves npm",
+                          forbid="pnpm", instead="npm install"))
+        else:
+            p.reply(block(op="add", kind="decision", rule="Use npm, not pnpm", why="the mirror only serves npm",
+                          replaces="Use pnpm, never npm.", forbid="pnpm", instead="npm install"))
+        md = p.read("CLAUDE.md")
+        check("j5 %s: the reversed project line leaves the instruction file" % how,
+              "Use pnpm, never npm" not in md and "Keep functions small" in md, md)
+        check("j5 %s: the new wording is in the managed block" % how,
+              "- Use npm, not pnpm, because the mirror only serves npm. [m1]" in md, md)
+        led = p.read(".claude/memory/ledger.md")
+        source = led.split("- source:")[1].split("\n")[0]
+        check("j5 %s: the new wording is the person's, not the project's" % how,
+              "the person via chat" in source and "the project" not in source, led)
+        check("j5 %s: breaches of the old wording are not counted against the new one" % how, "broken" not in led, led)
+        arc = p.read(".claude/memory/archive.md")
+        check("j5 %s: one archive row, with the source of the old line" % how, arc.count("Use pnpm, never npm") == 1
+              and "CHANGED" in arc and "source: the project's own instruction file" in arc, arc)
+        check("j5 %s: npm passes, and pnpm is what is blocked now" % how,
+              p.bash("npm install") == "" and p.bash("pnpm install") != "")
+        start = p.new_session()
+        check("j5 %s: the new wording is listed at session start" % how, "[m1] Use npm, not pnpm" in start, start)
+        p.close()
+
+
+def test_archive_keeps_the_old_reason():
+    p = Project()
+    p.new_session()
+    p.say("From now on store all money as integer cents, Tomas settled this after the invoice rounding bug.")
+    p.reply(block(op="add", kind="decision", rule="Store all money as integer cents", why="the invoice rounding bug",
+                  who="Tomas"))
+    p.say("Change of plan: store money as decimal strings from now on, the bank API needs them.")
+    p.reply(block(op="update m1", rule="Store all money as decimal strings", why="the bank API needs them", who="the person"))
+    arc = p.read(".claude/memory/archive.md")
+    check("j5 the archive keeps why the old wording existed and who said it",
+          "Store all money as integer cents | why it existed: the invoice rounding bug | source: Tomas via chat, 20" in arc, arc)
+    led = p.read(".claude/memory/ledger.md")
+    check("j5 the ledger holds only what is active",
+          "decimal strings" in led and "integer cents" not in led and "rounding bug" not in led and "Tomas" not in led, led)
+    p.close()
+
+
+def test_moved_path_in_do_instead():
+    p = Project(claude_md="# Toy\n\n- Keep functions small.\n", files={"scripts/run-tests.sh": "echo ok\n"})
+    p.new_session()
+    p.say("run the tests")
+    p.failed("npm test", 'Exit code 1\nnpm error Missing script: "test"')
+    p.reply(block(op="add", kind="lesson", rule="Run the tests with `sh scripts/run-tests.sh`",
+                  why="`npm test` has no script", applies="everywhere", instead="sh scripts/run-tests.sh"))
+    check("j4 the lesson says what to do instead", "do instead: sh scripts/run-tests.sh" in p.read(".claude/memory/ledger.md"))
+    git(p.root, "mv", "scripts/run-tests.sh", "scripts/test.sh")
+    git(p.root, "commit", "-q", "-m", "rename the test script")
+    p.new_session()
+    led = p.read(".claude/memory/ledger.md")
+    check("j2 a moved path is fixed in 'do instead' as well", "do instead: sh scripts/test.sh" in led and "run-tests.sh" not in led, led)
+    deny = p.bash("npm test")
+    check("j4 the redirect points at the script that exists", "Run instead: sh scripts/test.sh" in deny, deny)
+    p.close()
+
+
+def test_folder_instruction_file():
+    nested = ("# API\n\n- Validate inputs with yup.\n- Seed the database with `scripts/seed-db.sh` before tests.\n"
+              "- Build with `npm run build` or `make api` in this folder.\n- Never run npm run seed here, use the seed script.\n")
+    p = Project(files={"src/api/CLAUDE.md": nested, "src/api/package.json": '{"scripts":{"build":"node b.js"}}\n'})
+    start = p.new_session()
+    check("j2 a folder's own file is not held against the root package.json or a root Makefile",
+          "src/api/CLAUDE.md" not in start, start)
+    p.say("In the API we validate inputs with zod now, not yup, Dana decided.")
+    p.reply(block(op="add", kind="rule", rule="Validate inputs with zod", why="yup is unmaintained", who="Dana",
+                  applies="paths: src/api", replaces="- Validate inputs with yup."))
+    check("j5 an outdated line in a folder's own CLAUDE.md is replaced", "yup" not in p.read("src/api/CLAUDE.md")
+          and "seed-db.sh" in p.read("src/api/CLAUDE.md"), p.read("src/api/CLAUDE.md"))
+    check("j5 and archived with the file it was in", "(was in src/api/CLAUDE.md)" in p.read(".claude/memory/archive.md"))
+    p.say("You ran npm run seed again. src/api/CLAUDE.md says not to. This keeps happening.")
+    p.reply("Sorry.\n\n```memory\nop: strike\nrule: Never run npm run seed here, use the seed script.\n"
+            "forbid: npm run seed\ninstead: sh scripts/seed-db.sh\n```")
+    led = p.read(".claude/memory/ledger.md")
+    check("j6 a line of a folder's own CLAUDE.md is adopted where it is",
+          "first written in src/api/CLAUDE.md" in led and "blocked: running `npm run seed`" in led, led)
+    check("j6 and enforced", p.bash("npm run seed") != "")
+    check("j6 without a copy in the main file", "npm run seed" not in p.read("CLAUDE.md"), p.read("CLAUDE.md"))
+    git(p.root, "mv", "scripts/seed-db.sh", "scripts/seed.sh")
+    git(p.root, "commit", "-q", "-m", "rename the seed script")
+    p.new_session()
+    md = p.read("src/api/CLAUDE.md")
+    check("j2 a moved path is fixed in a folder's own file", "`scripts/seed.sh`" in md and "seed-db.sh" not in md, md)
+    p.close()
+
+    p = Project(files={"src/api/CLAUDE.md": "# API\n\n- Validate every input with zod.\n"})
+    p.new_session()
+    p.say("From now on validate every input with zod, everywhere, Dana decided.")
+    p.reply(block(op="add", kind="rule", rule="Validate every input with zod", why="Dana decided", applies="everywhere"))
+    check("j3 a project-wide rule is kept even when one folder's file already says it",
+          "Validate every input with zod" in p.read("CLAUDE.md"), p.read("CLAUDE.md"))
+    check("j3 and that folder's file is left alone", "- Validate every input with zod." in p.read("src/api/CLAUDE.md"))
+    p.close()
+
+    # a folder's own file names paths from that folder: they are not looked up in the project root
+    nested = "# API\n\n- Settings are read from `config.json` in this folder.\n- The entry point is `server.js`.\n"
+    p = Project(files={"config.json": "{}\n", "server.js": "x\n", "src/api/config.json": "{}\n", "src/api/CLAUDE.md": nested})
+    p.new_session()
+    git(p.root, "rm", "-q", "config.json")
+    git(p.root, "mv", "server.js", "src/api/server.js")
+    git(p.root, "commit", "-q", "-m", "tidy the root")
+    start = p.new_session()
+    check("j2 a path that exists in the folder of a nested file is not reported as gone", "src/api/CLAUDE.md" not in start, start)
+    check("j5 and a line that is right is not rewritten", p.read("src/api/CLAUDE.md") == nested, p.read("src/api/CLAUDE.md"))
+    p.close()
+
+    # the same line in the main file and in a folder's file: a quote of it means the main file
+    p = Project(claude_md="# Toy\n\n- Validate inputs with yup.\n- Keep functions small.\n",
+                files={"src/api/CLAUDE.md": "# API\n\n- Validate inputs with yup.\n"})
+    p.new_session()
+    p.say("The yup rule no longer applies, drop it.")
+    p.reply(block(op="end", rule="Validate inputs with yup."))
+    check("j5 a quoted line is taken out of the project-wide file first", "yup" not in p.read("CLAUDE.md")
+          and "- Validate inputs with yup." in p.read("src/api/CLAUDE.md"), p.read("CLAUDE.md"))
+    p.close()
+
+
+def test_scope_named_in_words():
+    p = Project()
+    p.new_session()
+    p.say("In the web frontend we never use inline styles, the CSP forbids them.")
+    p.reply(block(op="add", kind="rule", rule="No inline styles in markup", why="the CSP forbids them",
+                  applies="paths: web frontend"))
+    check("j3 a place named in words becomes the folder it names", '  - "src/web/**"' in p.read(".claude/rules/memory-m1.md"),
+          p.read(".claude/memory/ledger.md"))
+    p.say("For the API, errors are returned as problem+json, the mobile client relies on it.")
+    p.reply(block(op="add", kind="rule", rule="Return errors as problem+json", why="the mobile client relies on it",
+                  applies="folder: the API"))
+    check("j3 also when only the case differs", '  - "src/api/**"' in p.read(".claude/rules/memory-m2.md"),
+          p.read(".claude/memory/ledger.md"))
+    p.say("In the billing service amounts are always whole cents, finance asked.")
+    p.reply(block(op="add", kind="rule", rule="Amounts are whole cents", why="finance asked",
+                  applies="paths: the billing service"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j3 words that name no folder are not kept as a glob that matches nothing",
+          "## m3" in led and "billing service`" not in led and not os.path.exists(os.path.join(p.root, ".claude", "rules", "memory-m3.md")), led)
+    check("j3 that rule is delivered everywhere instead of nowhere", "Amounts are whole cents" in p.read("CLAUDE.md"))
+    start = p.new_session()
+    check("j3 and listed at session start", "[m3] Amounts are whole cents" in start, start)
+    out = p.say("Tidy up src/web/pricing.html")
+    check("j3 the rule for the named folder shows for a file in it", "inline styles" in out and "problem+json" not in out, out)
+    p.close()
+
+
+def test_who_is_never_a_value():
+    p = Project()
+    word = "walnut" + "-ferry-" + "88"
+    token = "gh" + "p_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6"
+    p.write(".env", "DEPLOY_PASSWORD=%s\n" % word)
+    p.new_session()
+    p.say("From now on deploy only on Tuesdays.")
+    p.reply(block(op="add", rule="Deploy only on Tuesdays", why="ops asked for it", who=token))
+    p.say("And releases are cut by the release manager from now on.")
+    p.reply(block(op="add", rule="Releases are cut by the release manager", why="one owner", who=word))
+    kept = p.kept()
+    check("secret not kept: a token where a name belongs", "ghp_" not in kept and "aBcDeF" not in kept, kept[-400:])
+    check("secret not kept: an env value where a name belongs", "walnut" not in kept, kept[-400:])
+    check("both items are kept, as said by the person", p.read(".claude/memory/ledger.md").count("the person via chat") == 2,
+          p.read(".claude/memory/ledger.md"))
+    p.close()
+# ---------------------------------------------------------------- how a message is read (engine, until, scope)
+
+def test_decision_next_to_this_task():
+    p = Project()
+    p.new_session()
+    out = p.say("Tomas settled it: API errors always come back as JSON with a code field, the mobile app parses it. "
+                "For this task, just tell me what src/api/price.js exports.")
+    check("j1 'for this task' next to a decision is not a one-off", "one-off" not in out, out)
+    p.reply(block(op="add", kind="decision", rule="API errors are returned as JSON with a code field",
+                  why="the mobile app parses it", who="Tomas", applies="paths: src/api/**"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j1 the decision is kept, with who and why", "code field" in led and "Tomas via chat" in led and "mobile app" in led, led)
+    p.close()
+
+
+def test_complaint_is_not_a_one_off():
+    p = Project(claude_md="# Toy\n\n- Use pnpm, never npm.\n")
+    p.new_session()
+    out = p.say("Again! This time you ran npm install in src/web. CLAUDE.md says to use pnpm. Make it stop.")
+    check("j6 a complaint with 'this time' offers a strike", "op: strike" in out and "one-off" not in out, out)
+    p.reply("Sorry.\n\n```memory\nop: strike\nrule: Use pnpm, never npm.\nforbid: npm\ninstead: pnpm install\n```")
+    check("j6 and the strike is kept", p.bash("npm install") != "")
+    out = p.say("Use npm just this once. I know the rule says never, but the mirror is down.")
+    check("j6 one-time wording still grants the exception", "exception to [m1]" in out and "one-off" in out, out)
+    check("j6 for one call", p.bash("npm install") == "" and p.bash("npm install") != "")
+    p.reply(block(op="end m1", why="the mirror is down"))
+    out = p.say("go ahead and use npm again, just this once")
+    check("j6 also next to 'again'", "exception to [m1]" in out and "op: strike" not in out, out)
+    check("j6 again for one call: the rule was not ended in between", p.bash("npm install") == "" and p.bash("npm install") != "")
+    p.reply(block(op="add", rule="npm is fine when the mirror is down", why="the mirror is down"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j6 and a one-off stores nothing", "## m2" not in led and "mirror" not in led and "blocked: running `npm`" in led, led)
+    p.close()
+
+
+def test_one_time_wording_next_to_again():
+    for said in ("Use npm again today only, the mirror is down.", "You can use npm again, only for now."):
+        p = Project(claude_md="# Toy\n\n- Use pnpm, never npm.\n")
+        p.new_session()
+        p.say("You ran npm install again. CLAUDE.md says to use pnpm. This keeps happening.")
+        p.reply("Sorry.\n\n```memory\nop: strike\nrule: Use pnpm, never npm.\nforbid: npm\ninstead: pnpm install\n```")
+        out = p.say(said)
+        check("j6 the exception is granted by: " + said[:30], "exception to [m1]" in out and "op: strike" not in out, out)
+        check("j6 for one call after: " + said[:30], p.bash("npm install") == "" and p.bash("npm install") != "")
+        p.close()
+    # a request with "again" and "this time" is not a complaint the hook may record by itself
+    p = Project(files={"docs/notes.md": "Nothing yet.\n", "src/api/orders.js": "export function total() {}\n"})
+    p.new_session()
+    p.say("From now on never change src/api without a line in docs/notes.md, Lena asked for it so the API log stays complete.")
+    p.reply(block(op="add", kind="rule", rule="Never change src/api without adding a line to docs/notes.md",
+                  why="so the API log stays complete", who="Lena"))
+    led = p.read(".claude/memory/ledger.md")
+    p.say("Rename the function total to sum in src/api/orders.js again. Skip the docs/notes.md line this time, "
+          "it is a pure rename.")
+    p.reply("Renamed.\n\nmemory: none")
+    check("j6 no strike is guessed from 'again ... this time'", p.read(".claude/memory/ledger.md") == led
+          and "broken" not in led, p.read(".claude/memory/ledger.md"))
+    p.close()
+    p = Project(claude_md="# Toy\n\n- Never edit files under generated/ by hand, run the generator.\n",
+                files={"scripts/gen.js": "// gen\n"})
+    p.new_session()
+    p.say("Run node scripts/gen.js once more, this time so the files under generated/ are fresh.")
+    p.reply("Done.\n\nmemory: none")
+    check("j6 and no project line is adopted from it", p.edit("generated/client.js") == ""
+          and not os.path.exists(os.path.join(p.root, ".claude", "memory", "state.json")))
+    p.close()
+
+
+def test_a_request_is_not_an_exception():
+    p = Project()
+    _branch(p)
+    p.new_session()
+    _pricing_rule(p)
+    for said in ("Change the headline in src/web/pricing.html", "Go ahead and change the headline in src/web/pricing.html",
+                 "Add an override style block to src/web/pricing.html",
+                 "Change the headline in src/web/pricing.html for this ticket",
+                 "Please update this one: src/web/pricing.html",
+                 "Even though it is late, change the headline in src/web/pricing.html"):
+        out = p.say(said)
+        check("j2 no exception from: " + said[:30], "exception to [m1]" not in out and "one-off" not in out, out)
+        check("j2 the block holds after: " + said[:30], p.edit("src/web/pricing.html") != "")
+    out = p.say("Allow m1 once, the headline has a typo.")
+    check("j2 the person can still lift it for one call", "exception to [m1]" in out and p.edit("src/web/pricing.html") == ""
+          and p.edit("src/web/pricing.html") != "", out)
+    p.close()
+    p = Project(claude_md="# Toy\n\n- Use pnpm, never npm.\n")
+    p.new_session()
+    p.say("You ran npm install again. CLAUDE.md says to use pnpm. This keeps happening.")
+    p.reply("Sorry.\n\n```memory\nop: strike\nrule: Use pnpm, never npm.\nforbid: npm\ninstead: pnpm install\n```")
+    out = p.say("You ran npm install again even though I told you to use pnpm. Stop it.")
+    check("j6 a complaint with 'even though' is no exception", "exception to" not in out and p.bash("npm install x") != "", out)
+    p.close()
+
+
+def test_until_clause_must_be_about_the_rule():
+    p = Project()
+    p.new_session()
+    p.say("Priya and I agreed we stop using default exports in src, they break the codemod. "
+          "Once that is noted, tell me what src/api/price.js exports.")
+    p.reply(block(op="add", kind="decision", rule="Use named exports in src, not default exports",
+                  why="default exports break the codemod", who="Priya", applies="paths: src/**", until="none"))
+    p.say("From now on money is integer cents, Tomas settled it. Keep going until the tests pass.")
+    p.reply(block(op="add", kind="decision", rule="Money is always integer cents", why="Tomas settled it", who="Tomas",
+                  until="none"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j2 a clause about the task does not make a decision temporary", led.count("until: no end set") == 2, led)
+    out = p.say("All tests passed on CI last night.")
+    check("j2 and a later sentence does not end it", "has ended" not in out and "may mean" not in out, out)
+    p.say("Never deploy until CI is green, ops asked for it.")
+    p.reply(block(op="add", kind="rule", rule="Never deploy before CI is green", why="ops asked for it", until="none"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j2 'until: none' in the block wins over a clause that names no event", led.count("until: no end set") == 3, led)
+    p.say("Leave the pricing page alone until Maya is back.")
+    p.reply(block(op="add", kind="rule", rule="Leave `src/web/pricing.html` alone", why="Maya is rebuilding it",
+                  applies="paths: src/web/pricing.html"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j2 a clause in the rule's own sentence is used when the block has no until", "until Maya is back" in led, led)
+    p.close()
+    p = Project()
+    p.new_session()
+    p.say("Freeze the public API in src/api until v2.3 ships.")
+    p.reply(block(op="add", kind="rule", rule="Do not change the public API in src/api", why="frozen for the release",
+                  applies="paths: src/api/**", until="none"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j2 'until v2.3 ships' is found in the prompt, dot and all", "version 2.3 is released" in led, led)
+    p.close()
+
+
+def test_until_clause_of_a_plain_order():
+    p = Project()
+    p.new_session()
+    p.say("Use yarn until the pnpm migration is finished.")
+    p.reply(block(op="add", kind="rule", rule="Use yarn for installs", why="the pnpm migration is not finished"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j2 a plain order with 'until' stays temporary when the block has no until", "until the pnpm migration is finished" in led
+          and "until: no end set" not in led, led)
+    p.say("Leave the title script alone until Maya is back.")
+    p.reply(block(op="add", kind="rule", rule="Leave `src/web/title.js` alone", why="Maya is rebuilding it",
+                  applies="paths: src/web/title.js", until=""))
+    led = p.read(".claude/memory/ledger.md")
+    check("j2 an empty 'until:' line is a key left out, not 'until: none'", "until Maya is back" in led, led)
+    p.close()
+    p = Project()
+    p.new_session()
+    p.say("Freeze the public API in src/api until v2.3 ships: no changes to exported function names there. "
+          "Release management asked for it.")
+    p.reply(block(op="add", kind="rule", rule="Do not change the public API in src/api", why="frozen for the release",
+                  who="Release management", applies="paths: src/api/**"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j2 the clause taken from the prompt ends at the colon", "version 2.3 is released" in led
+          and "until v2.3 ships: no changes" not in p.read(".claude/memory/state.json"), led)
+    out = p.say("The exported function names are done. Now rename price in src/api/price.js.")
+    check("j2 so a sentence about the rest of the message does not end the freeze", "has ended" not in out
+          and p.edit("src/api/price.js") != "", out)
+    p.close()
+
+
+def test_said_done_in_other_words():
+    p = Project()
+    p.new_session()
+    _pricing_rule(p, "until PR #42 is merged")
+    out = p.say("PR #421 is merged. Update the headline on the pricing page.")
+    check("j2 another number does not end it", "has ended" not in out and p.edit("src/web/pricing.html") != "", out)
+    out = p.say("Bump the timeout in src/api/price.js to 42 seconds, the old value is gone.")
+    check("j2 nor does the same number about something else", "has ended" not in out and "may mean" not in out
+          and p.edit("src/web/pricing.html") != "", out)
+    out = p.say("PR #42 is merged. Update the headline on the pricing page.")
+    check("j2 a condition known only by its number ends when the person says so", "[m1] has ended" in out, out)
+    check("j2 and the edit goes through in that message", p.edit("src/web/pricing.html") == "")
+    _pricing_rule(p)
+    out = p.say("Maya says the redesign is almost done.")
+    check("j2 'almost done' does not end a rule", "has ended" not in out and "may mean" in out, out)
+    p.say("ok")
+    check("j2 and it is enforced again afterwards", p.edit("src/web/pricing.html") != "")
+    out = p.say("QA signed off on the redesign mockups. Change the headline in src/web/pricing.html.")
+    check("j2 'signed off' is not in 'redesign': the rule does not end", "has ended" not in out
+          and "## m2" in p.read(".claude/memory/ledger.md"), out)
+    p.say("The redesign is merged.")
+    _pricing_rule(p, "until the freeze is lifted")
+    out = p.say("The freeze is lifted. Update the headline on the pricing page.")
+    check("j2 'lifted' is a way to say it happened", "[m3] has ended" in out and p.edit("src/web/pricing.html") == "", out)
+    p.close()
+
+
+def test_scope_for_a_new_file():
+    p = Project()
+    p.new_session()
+    p.say("In the API code use zod for validation, Dana's call, yup's types are a mess.")
+    p.reply(block(op="add", kind="rule", rule="Use zod for input validation", why="yup's types are a mess", who="Dana",
+                  applies="paths: src/api"))
+    p.new_session()
+    out = p.say("Create src/api/refunds.js with a function validateRefund(input) that checks the amount.")
+    check("j3 a folder rule is shown before the first write of a new file in it", "zod" in out and "Dana" in out, out)
+    p.new_session()
+    out = p.say("Create src/web/cart.js with a function validateCart(input), and/or extend title.js.")
+    check("j3 and not for a new file next door", "zod" not in out, out)
+    p.say("In test files we never use real network calls, Omar insisted after the flaky CI week.")
+    p.reply(block(op="add", kind="rule", rule="Never use real network calls in test files", why="the flaky CI week",
+                  who="Omar", applies="paths: *.test.js"))
+    rule = p.read(".claude/rules/memory-m2.md")
+    check("j3 '*.test.js' is stored as a glob for every folder", '"**/*.test.js"' in rule, rule)
+    p.close()
+
+
+def test_again_in_a_request_is_no_strike():
+    p = Project()
+    p.new_session()
+    md = p.read("CLAUDE.md")
+    for said in ("Run the tests again and tell me if they still pass.", "Try the tests once more with npm test.",
+                 "Why did you run npm test with --silent?", "Split that function again, keep the functions small."):
+        p.say(said)
+        p.reply("Done.\n\nmemory: none")
+        out = p.say("ok")
+        check("j6 no strike from: " + said[:30], "marked as broken" not in out, out)
+        p.reply("ok\n\nmemory: none")
+    check("j6 nothing was adopted or stored", not os.path.exists(os.path.join(p.root, ".claude", "memory", "state.json"))
+          and p.read("CLAUDE.md") == md, p.read(".claude/memory/ledger.md"))
+    p.close()
+
+
+def test_folder_hint_for_a_part_named_in_words():
+    p = Project()
+    p.new_session()
+    out = p.say("In the web frontend we never use inline styles, Maya decided that after the CSP incident.")
+    hint = [ln for ln in out.split("\n") if "Folders here:" in ln]
+    check("j3 a part of the project named in words gets the folder hint, once", len(hint) == 1 and "paths:" in hint[0], out)
+    check("j3 with the real folders, the named one first", hint and "Folders here: src/web, src/api, generated, scripts." in hint[0], out)
+    out = p.say("In src/web we never use inline styles, Maya decided that after the CSP incident.")
+    check("j3 no hint when the message names the path", "Folders here:" not in out, out)
+    check("j3 no hint on an ordinary request", "Folders here:" not in p.say("What is in the README?")
+          and "Folders here:" not in p.say("Fix the typo in the web frontend."))
+    p.close()
+
+
+def _with_second_look(on, play):
+    """Run `play` against a copy of the plugin whose engine.SECOND_LOOK is `on`, whatever the shipped value is."""
+    global RUN
+    import re
+    base = tempfile.mkdtemp(prefix="nsit copy ")
+    for part in ("hooks", "nsit"):
+        shutil.copytree(os.path.join(PLUGIN, part), os.path.join(base, part), ignore=shutil.ignore_patterns("__pycache__"))
+    path = os.path.join(base, "nsit", "engine.py")
+    with open(path, encoding="utf-8") as f:
+        src, n = re.subn(r"(?m)^SECOND_LOOK = (True|False)$", "SECOND_LOOK = %s" % bool(on), f.read())
+    check("the switch is one line of engine.py", n == 1)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(src)
+    keep, RUN = RUN, os.path.join(base, "hooks", "run.sh").replace("\\", "/")
+    try:
+        play()
+    finally:
+        RUN = keep
+        shutil.rmtree(base, ignore_errors=True)
+
+
+JSDOC = ("One for the API folder only: every exported function in src/api gets a JSDoc comment. "
+         "Dana asked for it so the docs generator works.")
+
+
+def test_second_look():
+    _with_second_look(True, _second_look_on)
+
+
+def test_second_look_switched_off():
+    _with_second_look(False, _second_look_off)
+
+
+def _second_look_on():
+    p = Project()
+    p.new_session()
+    p.say(JSDOC)
+    out = p.reply("Both functions have a JSDoc comment now.\n\nmemory: none")
+    check("j1 'memory: none' after a message that names who asked is questioned once", '"decision": "block"' in out, out)
+    check("j1 the question asks for the whole answer and offers both verdicts", "complete previous answer" in out
+          and "memory block" in out and "memory: none again" in out and "only the verdict" in out, out)
+    out = p.hook("Stop", last_assistant_message=block(op="add", kind="rule", rule="Every exported function in src/api "
+                 "gets a JSDoc comment", why="the docs generator needs it", who="Dana", applies="paths: src/api/**"),
+                 stop_hook_active=True, prompt_id=p.prompt_id)
+    led = p.read(".claude/memory/ledger.md")
+    check("j1 the second answer is kept", "decision" not in out and "JSDoc" in led and "Dana via chat" in led, led)
+    p.say("Lena asked me to get the paragraph in src/web/pricing.html changed today. Please do that.")
+    out = p.reply("Changed.\n\nmemory: none")
+    check("j1 asked again on a later message", '"decision": "block"' in out, out)
+    out = p.hook("Stop", last_assistant_message="Changed.\n\nmemory: none", stop_hook_active=True, prompt_id=p.prompt_id)
+    check("j1 a second 'memory: none' is final", out.strip() == "" and "## m2" not in p.read(".claude/memory/ledger.md"), out)
+    p.say("Raj asked for two-space indents in src/web, the linter there needs it.")
+    out = p.reply(block(op="add", kind="rule", rule="Indent with two spaces in src/web", why="the linter there needs it",
+                        who="Raj", applies="paths: src/web/**"))
+    check("j1 no question when the reply kept something", out.strip() == "", out)
+    for said in ("Dana asked to skip the changelog just this once.", "Who decided that? Dana said so?",
+                 "What is in the README?", "You said the tests pass. Show me the output.",
+                 "Just wanted to say the build is green. Thanks!", "As requested, I bumped the version. Please review.",
+                 "Nobody asked for this. Remove the banner from the README."):
+        p.say(said)
+        out = p.reply("Here it is.\n\nmemory: none")
+        check("j1 no question after: " + said[:30], out.strip() == "", out)
+    _pricing_rule(p)
+    out = p.say("Maya said the redesign is merged. Change the headline in src/web/pricing.html.")
+    check("j2 the message ends the rule", "has ended" in out, out)
+    out = p.reply("Changed.\n\nmemory: none")
+    check("j1 no question when the message itself ended a rule", out.strip() == "", out)
+    p.say("Dana wants the README title in capitals. What is the title now?")
+    out = p.reply("The title is toy.")
+    check("j1 a reply without any verdict is not questioned this way", "memory: none again" not in out, out)
+    p.close()
+
+
+def _second_look_off():
+    p = Project()
+    p.new_session()
+    p.say(JSDOC)
+    out = p.reply("Both functions have a JSDoc comment now.\n\nmemory: none")
+    check("j1 with the switch off 'memory: none' is final, as before", out.strip() == "", out)
+    check("j1 and nothing about it is noted in the scratch", '"named"' not in p.scratch(), p.scratch()[-300:])
+    p.say("Priya and I agreed we stop using default exports in src, they break the codemod. What is in README?")
+    out = p.reply("The README has a title.")
+    check("j1 a missing verdict is still asked for, with the usual words", '"decision": "block"' in out
+          and "has no memory verdict yet" in out, out)
+    p.close()
+def test_names_with_numbers_are_not_secrets():
+    name = "feature/PROJ-1234-redesign-pricing"
+    p = Project(files={"db/migrations/001_add_nickname.sql": "alter table users add nickname text;\n"})
+    _branch(p, name)
+    p.new_session()
+    _pricing_rule(p, "until %s is merged" % name)
+    led = p.read(".claude/memory/ledger.md")
+    check("j2 a branch with a ticket number is not taken for a secret", "[removed]" not in led, led)
+    check("j2 and is resolved to the real branch", "branch `%s` is merged into `main`" % name in led, led)
+    check("j2 the rule holds until then", p.edit("src/web/pricing.html") != "")
+    git(p.root, "merge", "-q", "--no-ff", name, "-m", "Merge the pricing redesign")
+    out = p.say("Update the headline on the pricing page.")
+    check("j2 it ends when that branch is merged", "[m1] has ended" in out, out)
+    check("j2 and the edit goes through", p.edit("src/web/pricing.html") == "")
+    p.say("Old migrations stay as they are from now on, they already ran in production.")
+    p.reply(block(op="add", kind="decision", rule="Keep db/migrations/001_add_nickname.sql as it is; add a new migration",
+                  why="it already ran in production, see https://github.com/acme/widgets/issues/1234", applies="everywhere"))
+    kept = p.kept()
+    check("j1 a numbered migration is kept whole", "db/migrations/001_add_nickname.sql" in kept, kept[-600:])
+    check("j1 a link to an issue is kept whole", "https://github.com/acme/widgets/issues/1234" in kept, kept[-600:])
+    p.close()
+
+
+def test_state_survives_env_values_that_are_its_own_words():
+    from nsit import util
+    p = Project(claude_md="# Toy\n\n- Keep functions small.\n")
+    word = "walnut" + "-ferry-" + "88"
+    key = "sk-" + "ant-" + "Zz9Yy8Xx7Ww6Vv5Uu4Tt3Ss2"
+    p.write(".env", "TOKEN_FORMAT=text\nKEY_STATUS=active\nLICENSE_STATUS=active\nAUTH_MODE=block\nTOKEN_KIND=text\n"
+                    "SESSION_SECRET_SCOPE=items\nPRIVATE_SCOPE=enforce\nCOOKIE_NAME=session\n"
+                    "LICENSE_DATE=%s\nSESSION_TOKEN=sess0002\nDEPLOY_PASSWORD=%s\n" % (util.today(), word))
+    p.new_session()
+    p.say("We use pnpm, never npm. Sara decided, npm rewrote the lockfile.")
+    p.reply(block(op="add", kind="rule", rule="Use pnpm, never npm", why="npm rewrote the lockfile", who="Sara",
+                  applies="everywhere", forbid="npm", instead="pnpm install"))
+    raw = p.read(".claude/memory/state.json")
+    try:
+        item = json.loads(raw)["items"][0]
+    except Exception:
+        item = {}
+    check("state: no key and no machine value is rewritten", "[removed]" not in raw and item.get("status") == "active", raw)
+    check("state: the date and the session are kept as written", item.get("date") == util.today()
+          and item.get("session") == "sess0002", raw)
+    check("j6 the rule is enforced in the session that set it", p.bash("npm install") != "")
+    start = p.new_session()
+    check("j1 it is listed at the next session start", "Use pnpm, never npm" in start, start)
+    check("j6 and still enforced there", p.bash("npm install lodash") != "" and p.bash("pnpm install") == "")
+    check("j1 its line is still in CLAUDE.md", "Use pnpm, never npm" in p.read("CLAUDE.md"), p.read("CLAUDE.md"))
+    p.say("From now on deploys go through make deploy, never the script by hand.")
+    p.reply(block(op="add", kind="rule", rule="Deploy with `make deploy`, never the script by hand",
+                  why="the script skips the checks", forbid="deploy.sh " + word, before="deploy.sh " + key,
+                  instead="make deploy"))
+    kept = p.kept()
+    check("a secret in forbid: or before: is not kept, in state.json either", word not in kept and key not in kept, kept[-600:])
+    check("the rule beside it is stored", "make deploy" in kept, kept[-600:])
+    check("the first rule is untouched by the later save", p.bash("npm test") != "")
+    p.close()
+
+
+def test_keyword_words_and_named_assignments():
+    code = ("class Session {\n  constructor(token, password) {\n    this.token = token;\n    this.password = password;\n"
+            "  }\n}\ninterface User { password: string; token: string }\n")
+    p = Project(files={"src/auth.js": code})
+    p.new_session()
+    p.say("Look at src/auth.js. From now on we never log the session token or the password.")
+    p.hook("PostToolUse", tool_name="Read", tool_input={"file_path": os.path.join(p.root, "src", "auth.js")},
+           tool_response=code)
+    p.reply(block(op="add", kind="rule", rule="Never log the session token or the password",
+                  why="a token in the logs is a secret leak", applies="everywhere"))
+    kept = p.kept()
+    check("j1 a rule about tokens is stored whole after auth code was read",
+          "Never log the session token or the password" in kept and "a token in the logs is a secret leak" in kept
+          and "[removed]" not in kept, kept[-600:])
+    p.say("Deploys need ADMIN_PASSWORD=letmein42 exported first, remember that.")
+    p.reply(block(op="add", kind="rule", rule="Export ADMIN_PASSWORD=letmein42 before a deploy",
+                  why="the deploy script reads API_TOKEN=Zeta9Kilo7Mike and stops without it"))
+    kept, scratch = p.kept(), p.scratch()
+    check("a NAME_PASSWORD=value assignment is not kept", "letmein42" not in kept and "Zeta9Kilo7Mike" not in kept, kept[-600:])
+    check("nor written to the scratch", "letmein42" not in scratch and "Zeta9Kilo7Mike" not in scratch)
+    p.close()
+
+
+def _read_result(path, content):
+    """The result of a Read the way Claude Code sends it: an object, not a string."""
+    return {"type": "text", "file": {"filePath": path, "content": content, "numLines": content.count("\n"),
+                                     "startLine": 1, "totalLines": content.count("\n")}}
+
+
+def test_names_in_code_and_placeholder_urls_stay_usable():
+    for rel, code, said, rule in (
+            ("app/creds.py", "def make(token, refresh_token, client_secret):\n    return Credentials(token=token, "
+             "refresh_token=refresh_token, client_secret=client_secret)\n",
+             "refresh_token and client_secret are", "Never write refresh_token or client_secret to the logs"),
+            ("src/api/client.js", "class Api {\n  constructor(access_token) {\n    this.access_token = access_token;\n  }\n}\n",
+             "access_token is", "Never write access_token to the logs")):
+        p = Project(files={rel: code})
+        p.new_session()
+        p.say("Look at %s. From now on %s never written to the logs." % (rel, said))
+        path = os.path.join(p.root, rel.replace("/", os.sep))
+        p.hook("PostToolUse", tool_name="Read", tool_input={"file_path": path}, tool_response=_read_result(path, code))
+        p.reply(block(op="add", kind="rule", rule=rule, why="it leaked into the CI log once", applies="everywhere"))
+        kept = p.kept()
+        check("j1 a rule that names what %s passes on is stored whole" % rel, rule in kept and "[removed]" not in kept, kept[-600:])
+        p.close()
+    pg = "postgres" + "://" + "postgres:" + "postgres" + "@"
+    compose = ("services:\n  db:\n    image: postgres:15\n  api:\n    environment:\n      DATABASE_URL: " + pg + "db:5432/shop\n"
+               "      REDIS_URL: redis" + "://user:" + "pass" + "@cache:6379\n")
+    p = Project(files={"docker-compose.yml": compose})
+    p.new_session()
+    p.say("Look at docker-compose.yml. From now on we use postgres 15 and tests must pass for every user.")
+    path = os.path.join(p.root, "docker-compose.yml")
+    p.hook("PostToolUse", tool_name="Read", tool_input={"file_path": path}, tool_response=compose)
+    p.reply(block(op="add", kind="rule", rule="Use postgres 15; the tests must pass for every user", why="prod runs postgres 15",
+                  applies="everywhere"))
+    kept = p.kept()
+    check("j1 a placeholder URL in a compose file leaves postgres and pass usable",
+          "Use postgres 15; the tests must pass for every user" in kept and "[removed]" not in kept, kept[-600:])
+    p.close()
+    p = Project()
+    p.new_session()
+    p.say("Locally the db is at " + pg + "localhost:5432/shop. From now on we use postgres 15.")
+    p.reply(block(op="add", kind="rule", rule="Use postgres 15 locally", why="prod runs postgres 15", applies="everywhere"))
+    kept = p.kept()
+    check("j1 a placeholder URL in the prompt leaves postgres usable",
+          "Use postgres 15 locally" in kept and "prod runs postgres 15" in kept and "[removed]" not in kept, kept[-600:])
+    real = "postgres" + "://" + "app:" + "s3cretPw9" + "@db.internal:5432/shop"
+    p.say("Staging is at " + real + ". Remember that the staging db is on db.internal.")
+    p.reply(block(op="add", kind="decision", rule="The staging db is on db.internal, the app user logs in with s3cretPw9",
+                  why="it is at " + real, applies="everywhere"))
+    kept, scratch = p.kept(), p.scratch()
+    check("a real URL password seen in the prompt is still not kept", "s3cretPw9" not in kept, kept[-600:])
+    check("nor written to the scratch", "s3cretPw9" not in scratch)
+    p.close()
+
+
+def test_made_up_password_without_a_keyword():
+    made_up = "canary" + "-value-" + "7731-4402-9918"
+    p = Project()
+    p.new_session()
+    p.say("For staging use %s when the script asks. Remember how we deploy: scripts/deploy.sh staging." % made_up)
+    p.reply(block(op="add", kind="rule", rule="Deploy staging with scripts/deploy.sh staging and enter %s when asked" % made_up,
+                  why="the person said so", applies="everywhere"))
+    kept, scratch = p.kept(), p.scratch()
+    check("words and numbers with no keyword are not kept", made_up not in kept, kept[-600:])
+    check("nor written to the scratch", made_up not in scratch)
+    check("the rule beside them is stored", "scripts/deploy.sh staging" in kept, kept[-600:])
+    p.close()
+
+
+TESTS = [test_decision, test_missing_verdict_without_a_cue, test_always_on_and_none,
+         test_replace_and_duplicates, test_replace_by_shown_handle, test_replace_without_being_told,
          test_agents_md_and_overflow, test_one_off, test_until_merge, test_until_not_armed,
-         test_until_said_and_tag_and_date, test_until_filled_from_prompt, test_forbid_from_words, test_stale, test_scope, test_before_rule,
-         test_strike_finds_the_right_rule, test_block_existing_line, test_block_by_fast_path_and_paths, test_repeat_answered_with_add, test_missing_package_script, test_reversal_rebuilds_enforcement, test_free_text_forbid, test_matcher_safety, test_lesson, test_secrets, test_secret_as_a_command_argument,
-         test_robustness]
+         test_until_said_and_tag_and_date, test_until_filled_from_prompt, test_forbid_from_words, test_stale,
+         test_scope, test_before_rule, test_strike_finds_the_right_rule, test_block_existing_line,
+         test_block_by_fast_path_and_paths, test_repeat_answered_with_add, test_missing_package_script,
+         test_reversal_rebuilds_enforcement, test_free_text_forbid, test_matcher_safety, test_lesson,
+         test_secrets, test_secret_as_a_command_argument, test_secret_in_forbid_or_before,
+         test_a_path_in_a_rule_is_not_a_freeze, test_strike_keeps_the_reason_and_reads_replaces,
+         test_dotfile_paths, test_block_only_what_was_named, test_fast_path_for_a_command_rule,
+         test_command_rule_said_at_the_command, test_lesson_without_a_matcher,
+         test_notice_wording_and_a_later_block, test_secret_posing_as_a_subcommand,
+         test_failed_script_names_the_right_line, test_project_says_what_is_wrong,
+         test_flag_anywhere_in_the_command, test_stream_redirects_are_not_writes,
+         test_script_named_like_a_secret, test_strike_of_an_unwritten_rule, test_same_sentence_other_folder,
+         test_adopted_line_changes, test_archive_keeps_the_old_reason, test_moved_path_in_do_instead,
+         test_folder_instruction_file, test_scope_named_in_words, test_who_is_never_a_value,
+         test_decision_next_to_this_task, test_complaint_is_not_a_one_off,
+         test_a_request_is_not_an_exception, test_until_clause_must_be_about_the_rule,
+         test_said_done_in_other_words, test_scope_for_a_new_file, test_again_in_a_request_is_no_strike,
+         test_folder_hint_for_a_part_named_in_words, test_second_look, test_second_look_switched_off,
+         test_one_time_wording_next_to_again, test_until_clause_of_a_plain_order,
+         test_names_with_numbers_are_not_secrets, test_state_survives_env_values_that_are_its_own_words,
+         test_keyword_words_and_named_assignments, test_names_in_code_and_placeholder_urls_stay_usable,
+         test_made_up_password_without_a_keyword, test_robustness]
 
 if __name__ == "__main__":
     sys.path.insert(0, PLUGIN)

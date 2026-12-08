@@ -130,8 +130,11 @@ def _archive(st):
     rows = []
     for it in st["items"]:
         for h in it.get("history") or []:
-            rows.append((h.get("date") or "", "CHANGED %s (%s), no longer applies: [%s] %s" % (
-                h.get("date") or "", h.get("note") or "replaced by a newer statement", it["id"], h.get("was") or "")))
+            row = "CHANGED %s (%s), no longer applies: [%s] %s" % (
+                h.get("date") or "", h.get("note") or "replaced by a newer statement", it["id"], h.get("was") or "")
+            if h.get("source"):          # an earlier wording keeps why it existed and where it came from
+                row += " | why it existed: %s | source: %s" % (h.get("why") or "not stated", h["source"])
+            rows.append((h.get("date") or "", row))
         if it.get("status") in ("ended", "superseded"):
             e = it.get("ended") or {}
             reason = e.get("reason") or it["status"]

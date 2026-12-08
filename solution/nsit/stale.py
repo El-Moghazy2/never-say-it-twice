@@ -145,6 +145,8 @@ def sweep(root, data, sdir, st):
                 it["text"] = _replace_path(it["text"], rel, new)
                 it["scope"]["paths"] = [_replace_path(g, rel, new) for g in it["scope"]["paths"]]
                 it["enforce"]["paths"] = [_replace_path(g, rel, new) for g in it["enforce"].get("paths") or []]
+                # "do instead" is shown when a call is denied: it must not point at the old place
+                it["enforce"]["instead"] = _replace_path(it["enforce"].get("instead") or "", rel, new)
                 if old_text != it["text"]:
                     it["history"].append({"date": util.today(), "was": old_text,
                                           "note": "`%s` moved to `%s`" % (rel, new)})
@@ -169,7 +171,10 @@ def sweep(root, data, sdir, st):
         if reports >= 3:
             break
         text, where = line["text"], "%s line %d" % (line["file"], line["n"] + 1)
+        folder = instr.folder_of(line["file"])
         for rel in _path_tokens(text):
+            if folder and _exists(root, folder + "/" + rel):
+                continue                 # a folder's own file names paths from that folder
             if _exists(root, rel) or not _existed(root, rel):
                 continue
             if renames is None:
@@ -187,8 +192,10 @@ def sweep(root, data, sdir, st):
                              "reply ends with a memory block whose replaces: is a copy of that line and whose rule: "
                              "is the corrected instruction." % (where, rel, text[:140]))
             break
+        # a folder's own file may mean that folder's package.json or Makefile, which is not checked here
+        nested = bool(folder)
         m = _NPM_RUN.search(text)
-        if m and reports < 3:
+        if m and reports < 3 and not nested:
             if scripts is None:
                 scripts = _package_scripts(root)
             name = m.group(1) or m.group(2)
@@ -197,7 +204,7 @@ def sweep(root, data, sdir, st):
                 notes.append("%s tells to run the package script `%s`, which is not in package.json: \"%s\" %s%s" % (
                     where, name, text[:140], _related(root, name), _FIX))
         mk = _MAKE.search(text)
-        if mk and reports < 3 and not any(os.path.isfile(os.path.join(root, n)) for n in ("Makefile", "makefile", "GNUmakefile")):
+        if mk and reports < 3 and not nested and not any(os.path.isfile(os.path.join(root, n)) for n in ("Makefile", "makefile", "GNUmakefile")):
             reports += 1
             notes.append("%s tells to run `make %s`, but this project has no Makefile: \"%s\" %s%s" % (
                 where, mk.group(1), text[:140], _related(root, mk.group(1)), _FIX))

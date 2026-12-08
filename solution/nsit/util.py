@@ -287,7 +287,7 @@ def sweep_old_scratch(max_age_hours=24):
         base = tempfile.gettempdir()
         cutoff = time.time() - max_age_hours * 3600
         for name in os.listdir(base):
-            if not name.startswith("nsit-"):
+            if not re.fullmatch(r"nsit-[0-9a-f]{12}", name):     # only what scratch_dir() makes
                 continue
             d = os.path.join(base, name)
             try:

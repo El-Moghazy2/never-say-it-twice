@@ -1,4 +1,4 @@
-"""The project's instruction files: CLAUDE.md, AGENTS.md and .claude/rules.
+"""The project's instruction files: CLAUDE.md, AGENTS.md, .claude/rules, and a folder's own CLAUDE.md.
 
 The plugin owns one block in the main instruction file (between two HTML comment markers) and the
 rule files named memory-*.md. Everything else in those files belongs to the project: the plugin
@@ -88,7 +88,40 @@ def instruction_files(root):
                 break
     except Exception:
         pass
+    for rel in _nested_files(root):
+        if len(out) > 60:
+            break
+        if rel not in out:
+            out.append(rel)
     return out
+
+
+_NESTED = {}
+
+
+def _nested_files(root):
+    """A folder's own CLAUDE.md or AGENTS.md (src/api/CLAUDE.md): Claude Code loads it when working there.
+
+    Found with git, so ignored folders (node_modules) are never walked. One git call per hook run;
+    a project that has none, or is not a git repository, gets an empty list.
+    """
+    if root not in _NESTED:
+        found = []
+        r = util.git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], timeout=3.0)
+        for f in (r.out.split("\0") if r.ok else []):
+            if folder_of(f) and "node_modules/" not in f and os.path.isfile(os.path.join(root, f)):
+                found.append(f)
+        _NESTED[root] = sorted(found)[:40]
+    return _NESTED[root]
+
+
+def folder_of(rel):
+    """The folder a nested instruction file speaks for ("src/api/CLAUDE.md" -> "src/api"), "" for any other file."""
+    rel = (rel or "").replace("\\", "/")
+    if "/" not in rel or rel.startswith("."):
+        return ""
+    folder, name = rel.rsplit("/", 1)
+    return folder if name in ("CLAUDE.md", "AGENTS.md") else ""
 
 
 # ---------------------------------------------------------------- the managed block
@@ -198,13 +231,22 @@ def find_line(root, quoted):
     """The project line that `quoted` refers to, or None when no single line clearly matches.
 
     Order: a line that contains the quote and is mostly that quote; else the one line that is at
-    least 0.8 similar and clearly ahead of the runner-up. Never a guess.
+    least 0.8 similar and clearly ahead of the runner-up. Never a guess. The project-wide files are
+    asked first; a folder's own file (src/api/CLAUDE.md) only when they hold no match.
     """
     q = (quoted or "").strip().strip("\"'`").strip()
     q = re.sub(r"^([-*+]|\d+[.)])\s+", "", q)
     if len(q) < 6:
         return None
     lines = foreign_lines(root)
+    wide = [l for l in lines if not folder_of(l["file"])]
+    hit = _pick_line(q, wide)
+    if hit or len(wide) == len(lines):
+        return hit
+    return _pick_line(q, lines)
+
+
+def _pick_line(q, lines):
     exact = [l for l in lines if q.lower() in l["text"].lower()]
     whole = [l for l in exact if len(q) >= 0.7 * len(l["text"])]
     if len(whole) == 1:

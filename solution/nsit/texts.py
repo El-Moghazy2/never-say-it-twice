@@ -37,6 +37,17 @@ STOP_REASON = ("The reply has no memory verdict yet. Reply once more: first your
                "word for word, then as the last lines either a fenced memory block or the line: memory: none. "
                "A reply that holds only the verdict would lose the answer for the person.")
 
+# asked once when the message named who asked for or decided something and the reply kept nothing
+SECOND_LOOK = ("One check before this reply ends. The person's message says who asked for or decided something. "
+               "Does that hold for later work in this project, or only for this task? Reply once more: first your "
+               "complete previous answer again, word for word, then as the last lines a fenced memory block "
+               "(rule, why, who, applies) if it holds for later work, or the line memory: none again if it was "
+               "only for this task. A reply that holds only the verdict would lose the answer for the person.")
+
+# shown when the message names a part of the project in words and no path; %s is the project's folders
+AREA_HINT = ("If this holds for one part of the project only, applies: is paths: with the folder of that part, "
+             "not everywhere. Folders here: %s.")
+
 ONE_OFF_NOTE = ("This message reads as a one-off request (this time, this once). "
                 "One-off requests are not stored and change no stored item: the verdict is memory: none.")
 

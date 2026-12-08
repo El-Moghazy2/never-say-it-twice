@@ -7,7 +7,7 @@ The layers, in order:
   3. exact       - values found in the project's env-style and credential files, in secret-named
                    environment variables, and (as salted hashes) in what this session saw
   4. proximity   - "password: X", "token is X" in free text
-  5. entropy     - long random-looking tokens
+  5. entropy     - long random-looking tokens (not a branch, a dated file or a link made of words and numbers)
 A hit becomes "[removed]". Secret values are only ever held in memory; they are never written,
 not even hashed, into the project.
 """
@@ -35,7 +35,8 @@ _STARTER_PARTS = [
     r"AKIA[0-9A-Z]{16}",
     r"xox[abprs]-[A-Za-z0-9-]{10,}",
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-    r"[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@",
+    # the scheme is bounded: without a bound one very long unbroken word is scanned again from every letter
+    r"[a-z][a-z0-9+.-]{0,30}://[^/\s:@]+:[^/\s@]+@",
     r"[Bb]earer [A-Za-z0-9._~+/-]{20,}",
 ]
 STARTER_RE = re.compile("|".join(_STARTER_PARTS))
@@ -54,7 +55,7 @@ _PROVIDER_PARTS = _STARTER_PARTS + [
 ]
 PROVIDER_RE = re.compile("|".join(_PROVIDER_PARTS))
 
-_URL_USERINFO = re.compile(r"([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")
+_URL_USERINFO = re.compile(r"([a-z][a-z0-9+.-]{0,30}://)[^/\s:@]+:[^/\s@]+@")
 _SK_IN_WORD = re.compile(r"(?<=[A-Za-z])sk-(?=[A-Za-z0-9_-]{20,})")       # "task-runner-..." is not a key
 _BEARER = re.compile(r"([Bb]earer) [A-Za-z0-9._~+/-]{20,}")
 
@@ -66,6 +67,17 @@ _ENV_SECRET_NAME = re.compile(r"pass|pwd|secret|token|api[_-]?key|apikey|private
 BENIGN = set("""true false yes no on off null none nil undefined localhost development dev production prod
 staging test testing local debug info warn warning error verbose silent utf8 utf-8 example default
 changeme change-me placeholder your-key-here xxx todo""".split())
+# Placeholder values of example env files. As "secrets" they were cut out of ordinary rules
+# ("Use postgres 15", "tests pass", "Never commit a secret").
+BENIGN |= set("""postgres postgresql mysql mariadb redis mongodb sqlite root admin administrator user username
+guest pass password secret docker app api web main master public private""".split())
+# The words of the state file itself: a project value equal to one of them is never a secret.
+BENIGN |= set("""active suspect ended superseded items text status kind rule lesson decision enforce mode level
+block notice forbid redirect before scope paths commands triggers until type merged said date released gone exists
+base target tags version session history reason evidence breaches instead external origin""".split())
+# What follows "token" or "password" in source code that was read: names and types, not values.
+BENIGN |= set("""token tokens key keys apikey api_key string number boolean object array bytes hash hashed uuid
+value values""".split())
 
 _STOP = set("""required needed stored kept set read loaded missing invalid expired rotated optional not the a an
 in only always never used passed sent generated provided managed defined configured empty valid still already
@@ -76,8 +88,11 @@ handled injected mounted exported available unavailable present absent supplied 
 
 _KEYWORD = (r"(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[ _-]?key|access[ _-]?key|credential|"
             r"private[ _-]?key)s?")
-_PROX_ASSIGN = re.compile(r"(?i)\b(" + _KEYWORD + r")\b(\s*[=:]\s*)([\"'`]?)([^\s\"'`,;)]{4,})")
-_PROX_IS = re.compile(r"(?i)\b(" + _KEYWORD + r")\b(\s+(?:is|was)\s+)([\"'`]?)([^\s\"'`,;)]{4,})")
+# The keyword may follow "_" or "?": ADMIN_PASSWORD=..., export API_TOKEN=..., ?access_token=...
+_PROX_ASSIGN = re.compile(r"(?i)(?<![A-Za-z0-9])(" + _KEYWORD + r")\b(\s*[=:]\s*)([\"'`]?)([^\s\"'`,;)]{4,})")
+_PROX_IS = re.compile(r"(?i)(?<![A-Za-z0-9])(" + _KEYWORD + r")\b(\s+(?:is|was)\s+)([\"'`]?)([^\s\"'`,;)]{4,})")
+# A value that is itself a name ending in a keyword: access_token, self.db_password, user.api_key.
+_KEYWORD_NAME = re.compile(r"(?i)(?:[a-z][a-z0-9]*[._])+" + _KEYWORD)
 
 _SPLIT = re.compile(r"[\s\"'`=:,;()\[\]{}<>]+")
 
@@ -94,10 +109,34 @@ def _entropy(s):
     return -sum((c / n) * math.log(c / n, 2) for c in counts.values())
 
 
+# One piece of a name: a short number (a ticket, a year, a date), the timestamp of a migration,
+# a word in one case, or a tag such as q1, v2, rc1. A longer run of digits stays suspect.
+_NAME_PART = re.compile(r"\d{1,8}|(?:19|20)\d{12}|[a-z]+|[A-Z]+|[A-Z][a-z]+|[A-Za-z]\d{1,2}|rc\d")
+# What marks a name: a folder, a file ending, or a ticket key such as PROJ-1234.
+_NAME_MARK = re.compile(r"/|\.[a-z]{1,4}$|(?:^|[/_.-])[A-Z]{2,10}-\d{1,6}(?:$|[/_.-])")
+
+
+def _is_name(tok):
+    """True for words and numbers joined by separators: a branch, a dated file, the path of a link.
+
+    feature/PROJ-1234-redesign-pricing, db/migrations/001_add_nickname.sql and
+    //github.com/acme/widgets/issues/1234 have the digits and the mix of a random token, but a rule
+    or an end condition that names one is useless without it. Words and numbers with no such mark
+    (some-pass-phrase-7731-4402) stay suspect: that is also how a made-up password looks.
+    """
+    if not _NAME_MARK.search(tok):
+        return False
+    parts = [p for p in re.split(r"[/_.=+-]+", tok) if p]
+    return (len(parts) >= 3 and all(_NAME_PART.fullmatch(p) for p in parts)
+            and any(p.islower() and p.isalpha() and len(p) >= 5 for p in parts))
+
+
 def _looks_random(tok):
     if len(tok) >= 32 and re.fullmatch(r"[0-9a-fA-F]+", tok):
         return True
     if len(tok) < 20 or not re.fullmatch(r"[A-Za-z0-9+/_=.-]+", tok):
+        return False
+    if _is_name(tok):
         return False
     digits = sum(c.isdigit() for c in tok)
     classes = sum(1 for f in (any(c.islower() for c in tok), any(c.isupper() for c in tok), digits > 0,
@@ -109,6 +148,17 @@ def _is_reference(val):
     """True for something that names a secret without being one: $VAR, ${VAR}, process.env.X, ALL_CAPS."""
     return (val.startswith(("$", "%", "<", "process.env", "os.environ", "env.", "secrets.", "{{"))
             or re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", val) is not None)
+
+
+def _passes_a_name(m):
+    """True for `refresh_token=refresh_token` and `this.access_token = access_token;`.
+
+    Source code hands a name on under a longer name. That is not a value, and the words must stay
+    usable in a rule after the code was read. Only where the keyword is the tail of a longer name:
+    after a bare `password:` a value of this shape is still taken for a secret, as it always was.
+    """
+    return (m.start() > 0 and m.string[m.start() - 1] == "_"
+            and _KEYWORD_NAME.fullmatch(m.group(4).rstrip(".")) is not None)
 
 
 def _is_benign(val):
@@ -167,7 +217,7 @@ def _add(values, key, val, root):
     m = re.match(r"[a-z][a-z0-9+.-]*://([^/\s:@]+):([^/\s@]+)@", val)
     if m:
         pw = m.group(2)
-        if len(pw) >= 4:
+        if len(pw) >= 4 and not _is_benign(pw):      # user "postgres", password "postgres": a placeholder
             values.add(pw)
             try:
                 from urllib.parse import unquote
@@ -307,14 +357,14 @@ def seen_candidates(text):
     for rx in (_PROX_ASSIGN, _PROX_IS):
         for m in rx.finditer(text):
             val = m.group(4).rstrip(".")
-            if _is_benign(val) or _is_reference(val) or val.lower() in _STOP:
+            if _is_benign(val) or _is_reference(val) or val.lower() in _STOP or _passes_a_name(m):
                 continue
             if rx is _PROX_IS and len(val) < 6:
                 continue
             out.add(val)
     for m in _URL_USERINFO.finditer(text):
         pw = m.group(0).split("://", 1)[1].rstrip("@").split(":", 1)[-1]
-        if len(pw) >= 4:
+        if len(pw) >= 4 and not _is_benign(pw):       # user "postgres", password "postgres": a placeholder
             out.add(pw)
     for tok in _SPLIT.split(text):
         if _looks_random(tok):
@@ -396,7 +446,7 @@ def clean(text, root=None, sdir=None, data=None, command=False):
 
     def prox(m):
         val = m.group(4).rstrip(".")
-        if val == REMOVED or _is_benign(val) or _is_reference(val) or val.lower() in _STOP:
+        if val == REMOVED or _is_benign(val) or _is_reference(val) or val.lower() in _STOP or _passes_a_name(m):
             return m.group(0)
         hits[0] += 1
         return m.group(1) + m.group(2) + m.group(3) + REMOVED

@@ -95,6 +95,8 @@ def fix_glob(root, glob, files=None):
     if files is None:
         files = tracked_files(root)
     if any(c in g for c in "*?[{"):
+        if g.startswith("*.") and "/" not in g:
+            return "**/" + g          # "*.test.js" means those files in any folder, not only at the top
         return g
     full = os.path.join(root, g.replace("/", os.sep))
     if os.path.isdir(full):
@@ -154,6 +156,8 @@ def prompt_paths(root, prompt, files=None):
                             hits.add(f[:i + len(t) + 1])
                 if len(hits) == 1:
                     rel = hits.pop()
+                elif _new_file(root, t):
+                    rel = t           # "Create src/api/refunds.js": not there yet, but its folder is
         else:
             hits = [f for f in files if f == t or f.endswith("/" + t)]
             if len(hits) == 1:
@@ -162,6 +166,13 @@ def prompt_paths(root, prompt, files=None):
             seen.add(rel)
             out.append(rel)
     return out
+
+
+def _new_file(root, t):
+    """True when `t` reads as a file inside a folder of the project ("and/or" and "client/server" do not)."""
+    if t.startswith("/") or ".." in t.split("/") or not re.search(r"[^/.]\.[A-Za-z0-9]{1,6}$", t):
+        return False
+    return os.path.isdir(os.path.join(root, os.path.dirname(t).replace("/", os.sep)))
 
 
 def path_in_scope(globs, rel):

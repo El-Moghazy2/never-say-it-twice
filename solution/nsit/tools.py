@@ -15,10 +15,22 @@ ENV_FAILURE = re.compile(
     r"cannot find module|module not found|no rule to make target|unknown (option|command|flag|argument)|"
     r"unrecognized (option|argument|command)|is not a (npm|git|valid) command|permission denied|"
     r"could not find a (package\.json|version)|no such command|econnrefused|connection refused|"
-    r"not found in path|executable file not found|enoent|no module named", re.I)
+    r"not found in path|executable file not found|enoent|no module named|"
+    # the project's own way of saying it: a missing setting, a port in use, a step that has to come first
+    # ("Environment variables loaded from .env" is a line Prisma prints on every run, failing or not).
+    # A failing test says such things in plain words ("total must be set before checkout", "failed at
+    # first error"), so the setting must be an ALL_CAPS name and the step to run first must be quoted.
+    r"(?-i:\b[A-Z][A-Z0-9_]{2,}\b)[\"'`]? (?:is not set|must be set)|refusing to run|"
+    r"environment variable(?!s loaded)|unsupported engine|eaddrinuse|address already in use|docker daemon|"
+    r"command \"[^\"]+\" not found|does not contain recipe|file or directory not found|"
+    r"\brun [`'\"][^`'\"\n]{1,60}[`'\"] first\b", re.I)
 TRANSIENT = re.compile(r"etimedout|econnreset|eai_again|\b429\b|\b502\b|\b503\b|index\.lock|timed out|"
                        r"temporary failure|network is unreachable", re.I)
 _SHELL_TOOLS = ("Bash", "PowerShell")
+# Names that say nothing by themselves. As a matcher they would catch far too much (enforce._CORE is
+# the same list, without the last three), and as a word they sit inside other words: "sh" in "push".
+_BARE = set("git cd ls cat echo rm cp mv sh bash zsh python python3 node make docker curl sed grep find "
+            "ruby deno bun".split())
 
 
 def _first_real(segs):
@@ -26,6 +38,52 @@ def _first_real(segs):
         argv = s.get("argv") or []
         if argv and argv[0] not in ("cd", "pushd", "export", "set", "source", "."):
             return argv
+    return []
+
+
+def _safe_head(argv, root, sdir, data):
+    """shell.head_of, cut back to the program name when a later word is a value the secret filter knows.
+
+    Returns (head, whether it was cut). The words are tested as they were typed: head_of lower-cases,
+    and a mixed-case value from .env would not be recognised afterwards.
+    """
+    head = shell.head_of(argv, root=root)
+    extra = len(head.split()) - 1
+    if extra > 0:
+        typed = " ".join([str(t) for t in argv[1:] if not str(t).startswith("-")][:extra])
+        cleaned, hits = sanitize.clean(typed, root, sdir, data, command=True)
+        if hits or cleaned != typed:
+            return head.split()[0], True
+    return head, False
+
+
+def _no_dot(words):
+    return [w[2:] if w.startswith("./") else w for w in words]
+
+
+def _told(root, head, argv):
+    """The instruction line that tells to run the command that just failed: a list of one, or [].
+
+    A program name is weak evidence, and a bare one is none: "sh" is inside "push", "node" inside
+    "node_modules". So the line must hold a head of two words ("npm test", "sh scripts/run-tests.sh"),
+    or a one-word head as a word of its own when it is no core tool ("pytest", "run-tests.sh"), or the
+    command itself in backticks.
+    """
+    words = _no_dot(head.split())
+    ran = _no_dot(argv)
+    for l in instr.foreign_lines(root):
+        text = l["text"].replace("`./", "`").replace(" ./", " ")
+        if len(words) > 1 and " ".join(words) in text:
+            return [l]
+        if len(words) == 1 and words[0] not in _BARE and re.search(
+                r"(?<![A-Za-z0-9_-])%s(?![A-Za-z0-9_-]|\.[A-Za-z0-9])" % re.escape(words[0]), text):
+            return [l]
+        for span in re.findall(r"`([^`\n]{1,120})`", text):
+            if not ran or ran[0] not in span:
+                continue                      # another program: not worth parsing
+            said = _no_dot(_first_real(shell.parse(span)))
+            if said and (said == ran or (len(said) > 1 and ran[:len(said)] == said)):
+                return [l]
     return []
 
 
@@ -55,7 +113,7 @@ def post_tool(data):
         cmd = str(tool_input.get("command") or "")
         sanitize.remember_seen(sdir, root, data, cmd)
         segs = shell.parse(cmd)
-        head = shell.head_of(_first_real(segs))
+        head, _cut = _safe_head(_first_real(segs), root, sdir, data)
         if head:
             util.append_event(sdir, "OK %s" % head)
         if any((s.get("argv") or [""])[0] in ("mv", "rm", "git") and
@@ -106,12 +164,17 @@ def post_fail(data):
     sanitize.remember_seen(sdir, root, data, error + "\n" + cmd)
     segs = shell.parse(cmd)
     argv = _first_real(segs)
-    head = shell.head_of(argv)
+    head, cut = _safe_head(argv, root, sdir, data)
     if not head or shell.is_read_only(argv):
         return
     util.debug("post_fail head=%s error=%r" % (head, error[:160]))
     transient = bool(TRANSIENT.search(error))
     env = bool(ENV_FAILURE.search(error)) or bool(re.match(r"^Exit code (126|127)\b", error))
+    # A head that was cut is a bare program name. "sh" or "git" is never taken as a matcher, so nothing
+    # is lost. "npm" would be: the hint would offer it, a lesson would turn every npm command away, and
+    # any line that names npm would be called the one that failed. So no lesson is asked for.
+    if cut and head not in enforce._CORE:
+        env = False
     kind = "transient" if transient else ("env" if env else "other")
     util.append_event(sdir, "FAIL %s %s" % (kind, head))
     util.debug("fail %s %s" % (kind, head))
@@ -125,14 +188,15 @@ def post_fail(data):
         instead = it["enforce"].get("instead")
         lines.append("Known lesson [%s] for `%s`: %s%s" % (it["id"], head, it["text"].rstrip(".") + ".",
                                                            (" Run instead: %s" % instead) if instead else ""))
-    told = [l for l in instr.foreign_lines(root) if head in l["text"]][:1]
-    for l in told:
+    for l in _told(root, head, argv):
         lines.append("%s line %d tells to run `%s`, and it just failed: \"%s\" Once the command that works is "
                      "found, the memory block's replaces: is a copy of that line." % (
                          l["file"], l["n"] + 1, head, l["text"][:140]))
     if not known:
+        # a bare core tool is never offered as the thing to forbid: it would be refused as a matcher anyway
+        forbid = "" if head in _BARE else " forbid: %s," % head
         lines.append("`%s` failed in a way that suggests this is not how this project is run. Once the command "
                      "that works is found, the reply ends with a memory block: kind: lesson, rule: how to do it "
-                     "here, why: what failed, forbid: %s, instead: the command that works. "
-                     "If it was a one-off (network, typo), the verdict is memory: none." % (head, head))
+                     "here, why: what failed,%s instead: the command that works. "
+                     "If it was a one-off (network, typo), the verdict is memory: none." % (head, forbid))
     util.emit_json(util.context_json("PostToolUseFailure", "\n".join(lines)))

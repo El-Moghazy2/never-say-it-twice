@@ -37,8 +37,16 @@ main master trunk develop version tag tagged feature work new old all any""".spl
 
 DONE_WORD = re.compile(r"\b(merged|landed|shipped|released|done|finished|completed?|is in|are in|is live|went out|"
                        r"is out|deployed|closed|gone|removed|deleted|passed|is over|went live|wrapped up|tagged)\b", re.I)
+# more ways a person says that it happened ("QA signed off", "the freeze is lifted"). Kept apart from
+# DONE_WORD, which also decides how a condition with a version in it is read (see _resolve).
+_SAID_DONE = re.compile(r"\b(ended|launched|approved|lifted|signed off)\b", re.I)
 _NEGATION = re.compile(r"\b(not|isn'?t|hasn'?t|haven'?t|wasn'?t|never|yet|no)\b", re.I)
 _FUTURE = re.compile(r"\b(once|when|after|if|until|as soon as|before|will|going to|should|whether|unless)\b", re.I)
+# "almost done", "the merge is planned for Friday": not done yet ("merged, as planned" is done)
+_HEDGE = re.compile(r"\b(almost|nearly|not quite|about to|close to|half|partly|mostly|(?<!as )soon|(?<!as )planned|"
+                    r"(?<!as )scheduled|pending|waiting)\b", re.I)
+_TINY = set("""until till once after when while as soon the an is are was were has have had been be gets got get it its
+this that these those in into to we they our my your of on for and or then by with from at all any""".split())
 
 
 # ---------------------------------------------------------------- git helpers
@@ -306,22 +314,57 @@ def asserted(prompt, item):
     keys = [k for k in keys if not _VERSION.fullmatch(k)] + (
         [".".join(str(x) for x in _version(un.get("arg") or un.get("text") or "")[:2])]
         if _version(un.get("arg") or un.get("text") or "") else [])
+    cond = ((un.get("text") or "") + " " + (un.get("arg") or "")).lower()
+    whole = False
     if not keys:
-        return None
+        # "until PR #42 is merged", "until the PR is merged": no distinctive word is left. Then the
+        # numbers of the condition are the keys (421 is not 42), or else every word that is not tiny.
+        keys = re.findall(r"(?<![\w.])\d+(?![\w.])", cond)
+        if not keys:
+            keys = [w for w in re.findall(r"[a-z]{2,}", cond) if w not in _TINY]
+            if len(keys) < 2:
+                return None                      # "until it is done": one common word says nothing
+        whole = True
     best = None
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", prompt or ""):
         low = sentence.lower()
-        hits = sum(1 for k in keys if k in low)
-        if not hits:
+        hits = sum(1 for k in keys if (_whole(k, low) if whole else k in low))
+        if not hits or (whole and hits < len(keys)):
             continue
         done = DONE_WORD.search(sentence)
         if not done:
+            done = _SAID_DONE.search(sentence)
+            # "approved" ends "until legal approves", but only hints at the end of "until it is merged"
+            if done and not _word_in(done.group(0), cond):
+                best = best or "weak"
+                continue
+        if not done:
             continue
         before = sentence[:done.start()]
-        if "?" in sentence or _NEGATION.search(sentence) or _FUTURE.search(before):
+        if "?" in sentence or _NEGATION.search(sentence) or _HEDGE.search(sentence) or _FUTURE.search(before):
             best = best or "weak"
             continue
         if hits >= min(2, len(keys)):
             return "strong"
         best = best or "weak"
     return best
+
+
+def _word_in(done, cond):
+    """True when the condition has the completion word itself, in any tense: "signed off" for "until QA
+    signs off". As a whole word: "sign" is not in "redesign", "end" is not in "frontend"."""
+    stem = re.sub(r"ed( off)?$", "", done.lower())
+    return re.search(r"\b%s(e|e?s|ed|ing|al)?\b" % re.escape(stem), cond) is not None
+
+
+def _whole(key, low):
+    """A key as a whole word of the sentence; a longer word also by its stem ("lands": "landed").
+
+    A number counts only as "#42" or after pr / issue / ticket: "42 seconds" is not pull request 42.
+    """
+    if key.isdigit():
+        return re.search(r"(?:#|\b(?:pr|pull request|mr|issue|ticket|bug)\s*#?)%s(?!\d)" % key, low) is not None
+    stem = re.sub(r"(ing|ed|es|s|e|d)$", "", key)
+    if len(stem) < 4:
+        return re.search(r"\b%s\b" % re.escape(key), low) is not None
+    return re.search(r"\b%s[a-z]{0,4}\b" % re.escape(stem), low) is not None

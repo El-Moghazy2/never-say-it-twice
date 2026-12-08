@@ -8,6 +8,7 @@ duplicates and contradictions.
 """
 from __future__ import annotations
 
+import os
 import re
 
 from . import enforce, instr, render, sanitize, scope, store, until, util
@@ -29,8 +30,12 @@ def _clean(root, sdir, data, raw, cap, command=False):
     return _one_line(text, cap), hits
 
 
-def _who(raw):
-    w = _one_line(raw, 60).strip("\"'`.")
+def _who(raw, root=None, sdir=None, data=None):
+    whole = _one_line(raw, 400)
+    cleaned, hits = sanitize.clean(whole, root, sdir, data)
+    if hits or cleaned != whole:
+        return "the person"                                     # a value where a name belongs: no part of it is kept
+    w = _one_line(whole, 60).strip("\"'`.")
     w = re.sub(r"\S+@\S+", "", w).strip()                       # never an email address
     w = re.sub(r"[^\w\s.'-]", "", w, flags=re.UNICODE)
     w = re.sub(r"\d", "", w).strip()
@@ -98,6 +103,45 @@ def _trigger(p):
     return p
 
 
+_PLACE_NOISE = set("the a an our all any of in for and code folder folders file files dir directory part side".split())
+
+
+def _folder_named(words, files):
+    """The one top-level or second-level folder whose name is one of `words`, as a glob. None when no folder or several."""
+    want = set(w.lower() for w in words) - _PLACE_NOISE
+    dirs = set()
+    for f in files or []:
+        parts = f.split("/")
+        for k in (1, 2):
+            if len(parts) > k and parts[k - 1].lower() in want and not parts[0].startswith("."):
+                dirs.add("/".join(parts[:k]))
+    dirs = set(d for d in dirs if not any(o.startswith(d + "/") for o in dirs))     # "src api" means src/api
+    return dirs.pop() + "/**" if len(dirs) == 1 else None
+
+
+def _real_paths(root, globs):
+    """Path scopes made usable: a folder becomes `folder/**`, a bare file name its real path.
+
+    A place named in words ("the web frontend", "API code") is not a glob. Kept as one it matches
+    nothing, and the rule would be delivered nowhere. It becomes the one folder that a word of it
+    names; when no single folder does it is dropped, and a rule with no other scope applies everywhere.
+    """
+    if not globs:
+        return []
+    files = scope.tracked_files(root)
+    out = []
+    for g in globs:
+        fixed = scope.fix_glob(root, g, files)
+        if not any(c in fixed for c in "*?[{") and not os.path.exists(os.path.join(root, fixed)):
+            in_words = " " in fixed
+            if in_words or not re.search(r"[/.]", fixed):
+                named = _folder_named(re.findall(r"[A-Za-z0-9_-]{2,}", fixed), files)
+                fixed = named or ("" if in_words else fixed)
+        if fixed and fixed not in out:
+            out.append(fixed)
+    return out
+
+
 # ---------------------------------------------------------------- applying
 
 def apply(root, data, sdir, raw_items, one_off=False, ctx=None):
@@ -148,11 +192,20 @@ def _apply_one(root, data, sdir, st, raw, ctx):
                     return True, None
                 return False, "No active memory item matched `%s`; nothing was ended." % _one_line(raw.get("op"), 40)
         why, _ = _clean(root, sdir, data, raw.get("why"), 160)
+        _release_adopted(root, target)      # the flag stays, so the archive still names the project's file as the source
         store.end_item(target, "the person said it no longer applies", why if why.lower() != "not stated" else "")
         return True, None
 
+    unmatched = None
     if verb in ("strike", "relax"):
-        return enforce.strike(root, data, sdir, st, target, raw, relax=(verb == "relax"))
+        did, note = enforce.strike(root, data, sdir, st, target, raw, relax=(verb == "relax"))
+        if did or verb == "relax" or len(_one_line(raw.get("rule"), 400)) < 8:
+            return did, note
+        # A complaint about a rule that is written nowhere yet, or quoted too loosely to find:
+        # it is kept now as a new rule, enforced from the start, instead of being dropped.
+        ctx = dict(ctx, repeat=True)
+        raw = dict(raw, kind=raw.get("kind") or "rule")
+        unmatched = note            # said after all when the rule cannot be kept as a new one either
 
     text, hits = _clean(root, sdir, data, raw.get("rule"), 200)
     if raw.get("rule") and sanitize.lost_too_much(_one_line(raw.get("rule"), 400), text):
@@ -166,7 +219,10 @@ def _apply_one(root, data, sdir, st, raw, ctx):
             return _add(root, data, sdir, st, raw, text, why, ctx)
         return _update(root, data, sdir, st, target, raw, text, why, ctx), None
 
-    return _add(root, data, sdir, st, raw, text, why, ctx)
+    did, note = _add(root, data, sdir, st, raw, text, why, ctx)
+    if not did and not note:
+        note = unmatched
+    return did, note
 
 
 def _fields(root, data, sdir, raw, it, text, why, ctx):
@@ -176,7 +232,7 @@ def _fields(root, data, sdir, raw, it, text, why, ctx):
     if raw.get("why") and why:
         it["why"] = why
     if raw.get("who"):
-        it["who"] = _who(raw.get("who"))
+        it["who"] = _who(raw.get("who"), root, sdir, data)
     kind = (raw.get("kind") or "").strip().lower()
     if kind in store.KINDS:
         it["kind"] = kind
@@ -189,9 +245,7 @@ def _fields(root, data, sdir, raw, it, text, why, ctx):
     if it["until"].get("type") == "none" and ctx.get("until") and ctx.get("single"):
         # the person said "until ..." and the block left it out: a temporary rule must not become permanent
         it["until"] = until.from_text(root, ctx["until"], it)
-    if it["scope"]["paths"]:
-        files = scope.tracked_files(root)
-        it["scope"]["paths"] = [scope.fix_glob(root, g, files) for g in it["scope"]["paths"]]
+    it["scope"]["paths"] = _real_paths(root, it["scope"]["paths"])
     enforce.configure(root, data, sdir, it, raw, ctx=ctx)
     if ctx.get("repeat") and it["enforce"].get("mode") == "forbid":
         # the person was saying it happened again: this is not a first reminder
@@ -202,8 +256,15 @@ def _fields(root, data, sdir, raw, it, text, why, ctx):
 
 def _update(root, data, sdir, st, it, raw, text, why, ctx):
     if text and instr.norm(text) != instr.norm(it["text"]):
-        it["history"].append({"date": util.today(), "was": it["text"], "note": "replaced by a newer statement"})
+        # the archive keeps why the old wording existed and where it came from
+        it["history"].append({"date": util.today(), "was": it["text"], "note": "replaced by a newer statement",
+                              "why": it.get("why") or "not stated", "source": render.source_line(it)})
         it["history"] = it["history"][-5:]
+        if _release_adopted(root, it):
+            # from here on the plugin carries the wording itself, as what the person said
+            it.pop("external", None)
+            it["who"] = "the person"
+            it["enforce"]["breaches"] = 0          # they were counted against the old wording
         # what the old wording forbade may be exactly what the new wording asks for
         it["enforce"].update({"level": "text", "mode": "", "run": [], "paths": [], "instead": ""})
     _fields(root, data, sdir, raw, it, text, why, ctx)
@@ -237,7 +298,13 @@ def _add(root, data, sdir, st, raw, text, why, ctx):
         return _update(root, data, sdir, st, target, raw, text, why, ctx), None
 
     # Said before? An identical line is a no-op; a near match is a replacement where the newer wins.
-    dup = _closest_item(st, text, 0.6)
+    # A near match about another folder is neither: "in src/api use zod" and "in src/web use yup" are two rules.
+    new_paths = _block_paths(root, data, sdir, raw)
+    # a freeze often names its file in forbid: only, with no path scope ("forbid: src/web/pricing.html")
+    place = new_paths or [scope.fix_glob(root, f) for f in enforce._split_list(raw.get("forbid"))
+                          if enforce._looks_like_path(root, f)]
+    dup = _closest_item(st, text, 0.6, skip=lambda old: instr.norm(old["text"]) != instr.norm(text)
+                        and _elsewhere(root, place, old["scope"]["paths"] or old["enforce"].get("paths") or []))
     if dup:
         if instr.norm(dup["text"]) == instr.norm(text):
             new_scope = parse_scope(sanitize.clean(_one_line(raw.get("applies"), 400), root, sdir, data)[0]) \
@@ -251,6 +318,8 @@ def _add(root, data, sdir, st, raw, text, why, ctx):
 
     if not removed:
         for line in instr.foreign_lines(root):
+            if not _speaks_here(line, new_paths):
+                continue
             sim = instr.similarity(text, line["text"])
             if instr.norm(line["text"]) == instr.norm(text):
                 return False, None                 # the project's own file already says exactly this
@@ -259,7 +328,7 @@ def _add(root, data, sdir, st, raw, text, why, ctx):
                     removed = line
                 break
 
-    it = store.new_item(st, text=text, why=why, who=_who(raw.get("who")), date=util.today(),
+    it = store.new_item(st, text=text, why=why, who=_who(raw.get("who"), root, sdir, data), date=util.today(),
                         session=util.short_session(data))
     kind = (raw.get("kind") or "").strip().lower()
     it["kind"] = kind if kind in store.KINDS else "decision"
@@ -285,9 +354,61 @@ def _line_by_handle(root, quoted):
     return instr.find_line(root, rest) if rest else None
 
 
-def _closest_item(st, text, floor):
+def _release_adopted(root, it):
+    """A project line taken on for a block ends or changes: its old wording leaves the project's file.
+
+    Returns True for an adopted item. No archive row is added: the item's own CHANGED or ENDED row records it.
+    """
+    if not it.get("external"):
+        return False
+    line = instr.find_line(root, it["text"])
+    if line:
+        instr.remove_line(root, line["file"], line["n"], line["text"][:20])
+    return True
+
+
+def _block_paths(root, data, sdir, raw):
+    """The path scope a block asks for, as the globs it would be stored with."""
+    if raw.get("applies") is None:
+        return []
+    scope_text, _ = _clean(root, sdir, data, raw.get("applies"), 400)
+    return _real_paths(root, parse_scope(scope_text)["paths"])
+
+
+def _elsewhere(root, new_paths, old_paths):
+    """True when two path scopes name different places.
+
+    Both must be set, no folder or file of one may lie inside the other, and every place of the old
+    scope must still exist: a rule about a file that has moved is replaced by the newer statement,
+    not kept next to it.
+    """
+    if not new_paths or not old_paths:
+        return False
+    new = [scope.literal_prefix(g).rstrip("/") for g in new_paths]
+    old = [scope.literal_prefix(g).rstrip("/") for g in old_paths]
+    if not all(y and os.path.exists(os.path.join(root, y)) for y in old):
+        return False
+    return not any(not x or x == y or x.startswith(y + "/") or y.startswith(x + "/") for x in new for y in old)
+
+
+def _speaks_here(line, new_paths):
+    """A line in a folder's own file (src/api/CLAUDE.md) holds for that folder only.
+
+    It is weighed against a new rule only when that rule is scoped to the same folder. Lines of the
+    project-wide files always count.
+    """
+    folder = instr.folder_of(line["file"])
+    if not folder:
+        return True
+    places = [scope.literal_prefix(g).rstrip("/") for g in new_paths]
+    return bool(places) and all(p == folder or p.startswith(folder + "/") for p in places)
+
+
+def _closest_item(st, text, floor, skip=None):
     best, score = None, floor
     for it in store.active(st):
+        if skip and skip(it):
+            continue
         s = instr.similarity(text, it["text"])
         if s >= score:
             best, score = it, s

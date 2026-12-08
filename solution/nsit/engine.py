@@ -12,12 +12,23 @@ import time
 
 from . import capture, enforce, instr, render, sanitize, scope, stale, store, texts, tools, until, util, writer
 
+# "this PR", "this task", "this one" are ordinary words next to a lasting decision ("For this task, just
+# tell me ..."), so they only count with "just", "only" or a trailing "only"; "this once/time" always do.
 ONE_OFF = re.compile(
-    r"\b(just\s+)?(this|for this)\s+(once|time|pr|pull request|commit|task|one|branch|ticket)\b|\bjust once\b|"
-    r"\bone[- ]off\b|\bonly (for )?(now|today)\b|\btoday only\b|\bthis once\b|\bas an exception\b", re.I)
+    r"\b(this|for this)\s+(once|time)\b|"
+    r"\b(just|only)\s+(for\s+|in\s+|on\s+)?this\s+(pr|pull request|commit|task|one|branch|ticket)\b|"
+    r"\bthis\s+(pr|pull request|commit|task|one|branch|ticket)\s+only\b|\bjust once\b|"
+    r"\bone[- ]off\b|\bonly (for )?(now|today)\b|\btoday only\b|\bas an exception\b", re.I)
+# wording that can only mean one time: it stays a one-off next to "again" ("use npm again, just this once").
+# Everything in ONE_OFF except "this time", which a complaint also uses ("Again! This time you ran npm ...").
+ONCE = re.compile(
+    r"\bthis once\b|\bjust once\b|\bone[- ]off\b|\bas an exception\b|\bonly (for )?(now|today)\b|\btoday only\b|"
+    r"\b(just|only)\s+(for\s+|in\s+|on\s+)?this\s+(pr|pull request|commit|task|one|branch|ticket)\b|"
+    r"\bthis\s+(pr|pull request|commit|task|one|branch|ticket)\s+only\b", re.I)
+# "go ahead and", "override" as a plain word and "even though" are everyday request wording, not a permission
 EXCEPTION = re.compile(
-    r"\ballow \[?m\d+\]? once\b|\bdespite the rule\b|\boverride\b|\bgo ahead and\b|\bit'?s (fine|ok|okay) to\b|"
-    r"\bmake an exception\b|\beven though\b", re.I)
+    r"\ballow \[?m\d+\]? once\b|\bdespite the rule\b|\boverride (the|that|this) rule\b|"
+    r"\bit'?s (fine|ok|okay) to\b|\bmake an exception\b", re.I)
 LASTING = re.compile(
     r"\bfrom now on\b|\bgoing forward\b|\bfrom here on\b|\balways\b|\bnever\b|\bdon'?t\b|\bdo not\b|\buntil\b|"
     r"\bwe (have )?(agreed|decided|use|prefer|switched|moved|settled)\b|\bremember\b|\bmake sure\b|\binstead of\b|"
@@ -38,7 +49,80 @@ REPEAT = re.compile(
 FORBID_EDIT = re.compile(r"\bleave\b.{1,60}\balone\b|\b(don'?t|do not|never|stop)\s+(touch|edit|chang|modif)\w*|"
                          r"\bhands off\b|\bfreeze\b|\bfrozen\b", re.I)
 OVERVIEW = re.compile(r"\b(what|which|list|show|tell me|remind me|give me)\b.{0,60}\b(rules?|conventions?|decisions?|agreed|remember(ed)?|memory|guidelines|policies)\b|\bwhat do (you|we) (know|remember)\b", re.I)
-UNTIL_CLAUSE = re.compile(r"\b((?:until|till|as soon as|once (?:the|we|it|they|that|this|v?\d))\b[^.!?\n;]{4,90})", re.I)
+# a part of the project named in words ("in the web frontend", "API code only"): see names_area()
+AREA = re.compile(r"\b(?:for|in|inside|within|on|under)\s+(?:(?:the|our|all|any)\s+)?(?:[\w-]+\s+){0,2}?"
+                  r"(?:api|backend|back-end|frontend|front-end|server|client|web|ui|mobile|admin|docs|documentation)\b|"
+                  r"\b(?:api|backend|frontend|server|client|web|docs?)\s+(?:code|folder|side|layer|files)\b|"
+                  r"\b(?:code|folder|directory|module|package)\s+only\b", re.I)
+# Experimental, one switch. When the message named who asked for or decided something and the reply
+# ends with "memory: none", the Stop hook asks once whether that holds for later work (texts.SECOND_LOOK).
+# With False nothing changes compared with not having it. Off as handed in: on Haiku it kept a rule
+# given as a first message in 3 of 5 runs against 2 of 5 without it, which is not worth an extra turn.
+SECOND_LOOK = False
+# a capitalised word that is not a name: "Just wanted to say ...", "As requested, ...", "Nobody asked for this"
+NAMED = re.compile(r"\b(?!(?:You|It|This|That|What|Who|Which|There|Just|As|Having|Never|Nobody|Also|Still|Only)\b)"
+                   r"[A-Z][a-z]+(?: and I)? (?:asked|decided|insisted|"
+                   r"agreed|settled|wants|wanted|requested|made the call|said)\b")
+# a dot before a digit is part of a version ("until v2.3 ships"), not the end of the sentence
+UNTIL_CLAUSE = re.compile(r"\b((?:until|till|as soon as|once (?:the|we|it|they|that|this|v?\d))\b"
+                          r"(?:[^.!?\n;]|\.(?=\d)){4,90})", re.I)
+# what an end condition is about: a merge, a release, a removal, a date
+UNTIL_EVENT = re.compile(r"\b(merged?|lands?|landed|ships?|shipped|released?|tagged|deployed|launch(es|ed)?|goes live|"
+                         r"is live|is out|removed|deleted|gone|20\d\d-\d\d-\d\d)\b", re.I)
+
+
+def until_hint(prompt):
+    """The end condition a message states for a rule: (clause, whether it names an event), or None.
+
+    "Once that is noted, tell me ..." and "keep going until the tests pass" are not the end of a rule.
+    A "once" or "as soon as" clause counts only when it names a project event; an "until" clause also
+    when it stands in the sentence that states the rule.
+    """
+    for m in UNTIL_CLAUSE.finditer(prompt or ""):
+        clause = m.group(1).strip()
+        if " " in clause.split(": ")[0]:
+            clause = clause.split(": ")[0]        # "until v2.3 ships: no changes to ..." ends at the colon
+        if UNTIL_EVENT.search(clause):
+            return clause, True
+        if clause.lower().startswith(("until", "till")):
+            before = re.split(r"(?<=[.!?;:])\s+|\n+", prompt[:m.start()])[-1]
+            after = clause.split(",", 1)[1] if "," in clause else ""        # "Until Maya is back, don't touch it"
+            rule = before + " " + after
+            # the rule may also be a plain order: "Use yarn until ...", "Hold off on deploys until ..."
+            if LASTING.search(rule) or FORBID_EDIT.search(rule) or re.match(
+                    r"\W*(no|use|pin|skip|hold off|pause|stick|stay on|avoid)\b", before, re.I):
+                return clause, bool(until.DONE_WORD.search(clause))
+    return None
+
+
+def names_area(prompt):
+    """True when the message names a part of the project in words and gives no path for it."""
+    return bool(AREA.search(prompt or "")) and not scope._PATHISH.search(prompt or "")
+
+
+def names_who(prompt):
+    """True when the message says who asked for or decided something, and is not only questions."""
+    if not NAMED.search(prompt or ""):
+        return False
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+|\n+", prompt.strip()) if s.strip()]
+    return not all(s.rstrip().endswith("?") for s in sentences)
+
+
+def _folders(root, prompt, cap=8):
+    """The project's source folders, two levels deep, with those the message names by a word first."""
+    seen = []
+    for f in scope.tracked_files(root) or []:
+        parts = f.split("/")
+        if parts[0].startswith("."):
+            continue
+        for k in (1, 2):
+            d = "/".join(parts[:k])
+            if len(parts) > k and d not in seen and re.fullmatch(r"[\w./@-]{1,60}", d):
+                seen.append(d)
+    deep = [d for d in seen if "/" in d]
+    dirs = deep + [d for d in seen if "/" not in d and not any(x.startswith(d + "/") for x in deep)]
+    dirs.sort(key=lambda d: not scope.has_word(prompt, d.split("/")[-1]))
+    return dirs[:cap]
 
 
 # ---------------------------------------------------------------- shared
@@ -143,16 +227,21 @@ def user_prompt(data):
     b_notes, changed = _boundary(root, data, sdir, sc, st, sweep=first)
     sanitize.remember_seen(sdir, root, data, prompt)
 
-    one_off = bool(ONE_OFF.search(prompt)) and not STRONG.search(prompt)
     lasting = bool(LASTING.search(prompt))
     repeat = bool(REPEAT.search(prompt))
+    # a complaint ("Again! This time you ran npm ...") is never a one-off, unless it says "once" in so many words
+    one_off = (bool(ONE_OFF.search(prompt)) and not STRONG.search(prompt)
+               and (not repeat or bool(ONCE.search(prompt))))
     sc["seq"] = int(sc.get("seq") or 0) + 1
     p = {"id": str(data.get("prompt_id") or sc["seq"]), "one_off": one_off, "lasting": lasting,
          "repeat": repeat, "force": bool(FORCE.search(prompt)), "forced": False, "open": True,
          "pass": [], "paused": []}
-    clause = UNTIL_CLAUSE.search(prompt)
+    if ONE_OFF.search(prompt):
+        p["once"] = True        # "again ... this time": Claude may record a strike, the hook does not guess one
+    clause = until_hint(prompt)
     if clause:
-        p["until"] = sanitize.clean(clause.group(1).strip()[:120], root, sdir, data)[0]
+        p["until"] = sanitize.clean(clause[0][:120], root, sdir, data)[0]
+        p["until_event"] = clause[1]
 
     # the person says a condition has come true: end the rule now, in the same message
     said = []
@@ -168,6 +257,10 @@ def user_prompt(data):
             said.append("The message may mean that the condition of [%s] (%s) has come true. If it has, the reply "
                         "ends with a memory block: op: end %s. It is not enforced during this message." % (
                             it["id"], it["until"].get("text") or it["until"].get("arg"), it["id"]))
+
+    # who asked is worth a second look at "memory: none", unless the message was about a rule that just ended
+    if SECOND_LOOK and not one_off and not said and names_who(prompt):
+        p["named"] = True
 
     # an explicit exception for this message only
     exception = []
@@ -222,6 +315,11 @@ def user_prompt(data):
                              "op: strike <id> for a stored item, or op: strike with rule: a copy of the broken "
                              "line, plus forbid: the command or path and instead: what to do. "
                              "That turns the reminder into a block.")
+        # only next to wording that may state a rule: a plain request about "the API" gets no extra line
+        if names_area(prompt) and (lasting or p["force"] or names_who(prompt)):
+            dirs = _folders(root, prompt)
+            if dirs:
+                parts.append(texts.AREA_HINT % ", ".join(dirs))
         if FORBID_EDIT.search(prompt):
             parts.append("A rule that forbids editing something names the file or folder so that it can be "
                          "enforced: forbid: <path>.")
@@ -339,7 +437,10 @@ def stop(data):
     missing = not verdict and not data.get("stop_hook_active") and bool(sc.get("p"))
     likely = bool(p.get("force") or p.get("repeat") or failed_now) and not p.get("one_off")
     force = missing and likely and not p.get("forced")
-    if force:
+    # the person named who asked for something and the reply says there is nothing to keep: ask once
+    look = bool(SECOND_LOOK and p.get("named") and verdict and not p.get("forced") and not p.get("struck")
+                and not data.get("stop_hook_active") and sc.get("p") and _kept_nothing(data, text))
+    if force or look:
         p["forced"] = True
         p["open"] = True
     elif missing and not p.get("forced"):
@@ -347,11 +448,19 @@ def stop(data):
     if os.environ.get("NSIT_DEBUG"):
         util.debug("reply " + json.dumps(last[-3500:]))
     util.debug("stop verdict=%s active=%s forced=%s items=%d fails=%s tail=%r" % (
-        verdict, data.get("stop_hook_active"), force, len(capture.parse(text)), sc.get("fails"), last[-300:]))
+        verdict, data.get("stop_hook_active"), force or look, len(capture.parse(text)), sc.get("fails"), last[-300:]))
     sc["p"] = p
     util.save_scratch(sdir, sc)
-    if force and (util.load_scratch(sdir).get("p") or {}).get("forced"):
-        util.emit_json({"decision": "block", "reason": texts.STOP_REASON})
+    if (force or look) and (util.load_scratch(sdir).get("p") or {}).get("forced"):
+        util.emit_json({"decision": "block", "reason": texts.SECOND_LOOK if look else texts.STOP_REASON})
+
+
+def _kept_nothing(data, text):
+    """True when the reply's verdict is "memory: none" and no block was written anywhere in this turn."""
+    if not capture.says_none(text) or capture.parse(text):
+        return False
+    whole = capture.assistant_text_since_last_prompt(str(data.get("transcript_path") or ""))
+    return not capture.parse(whole)
 
 
 def _apply_blocks(root, data, sdir, sc, text, p):
@@ -368,7 +477,10 @@ def _apply_blocks(root, data, sdir, sc, text, p):
         return []
     if any(str(it.get("op") or "").startswith("strike") for it in fresh):
         p["struck"] = True
-    ctx = {"fails": sc.get("fails") or [], "until": p.get("until") or "", "repeat": bool(p.get("repeat")),
+    hint = p.get("until") or ""
+    if hint and not p.get("until_event") and any(_says_no_end(it) for it in fresh):
+        hint = ""           # the block says "until: none" in so many words, and the clause names no event
+    ctx = {"fails": sc.get("fails") or [], "until": hint, "repeat": bool(p.get("repeat")),
            "single": sum(1 for it in fresh if str(it.get("op") or "add").startswith("add")) == 1}
     notes = writer.apply(root, data, sdir, fresh, one_off=bool(p.get("one_off")), ctx=ctx)
     if ctx.get("struck"):
@@ -376,9 +488,15 @@ def _apply_blocks(root, data, sdir, sc, text, p):
     return notes
 
 
+def _says_no_end(raw):
+    """True when a block states that there is no end condition (not when it leaves the key or its value out)."""
+    val = re.sub(r"\s+", " ", str(raw.get("until") or "")).strip().strip("\"'")
+    return bool(val) and bool(until._NONE.match(val))
+
+
 def _auto_strike(root, data, sdir, sc, p, text):
     """The person said a rule was broken again and the reply did not record it: record it from the candidate."""
-    if not p.get("repeat") or p.get("struck") or p.get("one_off") or not p.get("cand"):
+    if not p.get("repeat") or p.get("struck") or p.get("one_off") or p.get("once") or not p.get("cand"):
         return []
     p["struck"] = True
     cand = p["cand"]
@@ -392,11 +510,16 @@ def _auto_strike(root, data, sdir, sc, p, text):
         target = store.find(st, cand)
     if not target and not raw:
         return []
+    # "Run the tests again" is not a complaint: only a line that forbids something can have been broken,
+    # and the strike is only kept when it ended as a real block. Otherwise nothing is stored or said.
+    if not enforce._PROHIBIT.search((target or {}).get("text") or raw.get("rule") or ""):
+        return []
     did, note = enforce.strike(root, data, sdir, st, target, raw)
-    if did:
-        store.save(root, st)
-        render.render_all(root, st)
-    return [note] if note else []
+    if not did or note:
+        return []
+    store.save(root, st)
+    render.render_all(root, st)
+    return []
 
 
 def _catch_up(root, data, sdir, sc):

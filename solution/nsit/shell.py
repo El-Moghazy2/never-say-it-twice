@@ -16,6 +16,10 @@ _KEYWORDS = set(["if", "then", "else", "elif", "fi", "do", "done", "while", "unt
                  "case", "esac", "in"])
 _OPS = set([";", "&&", "||", "|", "|&", "&", "(", ")", ";;"])
 _REDIRECT = re.compile(r"^\d*(>>?|<<?|>&|&>>?|<>|>\|)\d*$")
+# A number glued to a redirect (the "2" of `2>&1`, `2>/dev/null`) names a stream. It is not an argument.
+_STREAM_NUMBER = re.compile(r"(?<!\S)\d{1,2}(?=[<>])")
+# Redirect targets that are not files: another stream (`>&1`), closing one (`>&-`), the null device, the terminal.
+_NO_FILE = set(["-", "/dev/null", "nul", "$null", "/dev/stderr", "/dev/stdout", "/dev/tty"])
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # wrapper -> how many leading non-flag arguments it takes before the real command
 _WRAPPERS = {"sudo": 0, "command": 0, "exec": 0, "nohup": 0, "nice": 0, "stdbuf": 0, "xargs": 0, "time": 0,
@@ -56,7 +60,7 @@ def _substitutions(cmd):
 
 
 def _tokens(cmd):
-    lex = shlex.shlex(cmd.replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lex = shlex.shlex(_STREAM_NUMBER.sub("", cmd.replace("\n", " ; ")), posix=True, punctuation_chars=True)
     lex.whitespace_split = True
     lex.commenters = ""
     return list(lex)
@@ -87,7 +91,9 @@ def _peel(argv, depth, out):
             continue
         if _REDIRECT.match(t):
             if ">" in t and i + 1 < len(argv):
-                writes.append(argv[i + 1])
+                target = argv[i + 1]
+                if not (target.isdigit() or target.lower() in _NO_FILE):
+                    writes.append(target)
             skip = True
             continue
         clean.append(t)
@@ -154,22 +160,51 @@ def parse(command, depth=0):
 
 
 def starts_with(argv, prefix):
-    """True when the segment's first tokens are exactly the words of `prefix` ("git push", "npm")."""
+    """True when the segment's first tokens are exactly the words of `prefix` ("git push", "npm").
+
+    A prefix that names a flag ("git push --force") also matches when the flag comes later in the
+    command: `git push origin main --force` is the same act. `--force-with-lease` is another flag.
+    """
     words = prefix.split()
-    return bool(words) and argv[:len(words)] == words
+    if not words:
+        return False
+    if argv[:len(words)] == words:
+        return True
+    flags = [w for w in words if w.startswith("-")]
+    if not flags or words[0].startswith("-"):
+        return False
+    lead = [w for w in words if not w.startswith("-")]
+    return argv[:len(lead)] == lead and all(f in argv[len(lead):] for f in flags)
 
 
 # Tools whose first argument is a subcommand. For every other program the first argument is data
 # (a file, a host, possibly a password), so only the program name is kept.
 _SUBCOMMAND_TOOLS = set("""git npm pnpm yarn bun deno npx pnpx docker docker-compose podman kubectl helm cargo go make just
 pip pip3 pipx poetry uv conda dotnet gh terraform gradle mvn rake bundle composer brew apt apt-get task nx turbo""".split())
+# Interpreters. Their name alone says nothing: what ran is the script named after them.
+INTERPRETERS = set("sh bash zsh node python python3 ruby deno bun".split())
+_SCRIPT_PATH = re.compile(r"(?:\./)?[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*")
+_SCRIPT_EXT = re.compile(r"\.(?:sh|bash|zsh|js|mjs|cjs|ts|py|rb)$")
 
 
-def head_of(argv, words=2):
+def _is_script(tok, root):
+    """True for a path inside the project that names a script: by its extension, or because the file is there."""
+    if len(tok) > 80 or not _SCRIPT_PATH.fullmatch(tok):
+        return False
+    if _SCRIPT_EXT.search(tok):
+        return True
+    try:
+        return bool(root) and os.path.isfile(os.path.join(root, tok))
+    except Exception:
+        return False
+
+
+def head_of(argv, words=2, root=None):
     """A short, value-free name for a command: "npm test", "git push", or just the program name.
 
     It is written to the session scratch and may end up in a lesson, so it must never carry an
-    argument: `deploy.sh hunter2` is "deploy.sh", not "deploy.sh hunter2".
+    argument: `deploy.sh hunter2` is "deploy.sh", not "deploy.sh hunter2". The one argument kept
+    is the script an interpreter runs ("sh scripts/run-tests.sh"): a path in the project, not a value.
     """
     if not argv:
         return ""
@@ -190,6 +225,10 @@ def head_of(argv, words=2):
             rest = [str(t) for t in argv[1:] if not str(t).startswith("-")]
             if len(rest) >= 2 and re.fullmatch(r"[A-Za-z][A-Za-z0-9:_-]{0,30}", rest[1]) and not re.search(r"\d{2,}", rest[1]):
                 out.append(rest[1].lower())
+    if len(out) == 1 and prog in INTERPRETERS and words > 1:
+        script = next((str(t) for t in argv[1:] if not str(t).startswith("-")), "")
+        if _is_script(script, root):
+            out.append(script)                # as typed: a path keeps its case
     return " ".join(out)
 
 
