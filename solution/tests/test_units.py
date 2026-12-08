@@ -55,6 +55,11 @@ check("read only cat", shell.is_read_only(["cat", "a"]) and not shell.is_read_on
 check("read only git", shell.is_read_only(["git", "diff"]) and not shell.is_read_only(["git", "mv", "a", "b"]))
 check("head_of", shell.head_of(["npm", "test", "--", "-x"]) == "npm test")
 check("head_of drops values", shell.head_of(["psql", "-p5432"]) == "psql")
+check("head_of never keeps an argument of an ordinary program", shell.head_of(["deploy.sh", "walnut-ferry-88"]) == "deploy.sh"
+      and shell.head_of(["./scripts/deploy.sh", "prod", "hunter2"]) == "deploy.sh" and shell.head_of(["curl", "example.org"]) == "curl")
+check("head_of keeps a real subcommand", shell.head_of(["git", "push", "origin"]) == "git push"
+      and shell.head_of(["docker", "compose", "up"]) == "docker compose" and shell.head_of(["git", "-C", "x", "push"]) == "git")
+check("head_of rejects a value posing as a subcommand", shell.head_of(["npm", "tok3n-88"]) == "npm")
 
 # ---------------------------------------------------------------- scope
 

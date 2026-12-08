@@ -63,7 +63,21 @@ def load(root):
 
 
 def save(root, st):
-    return util.write_text(state_path(root), json.dumps(st, ensure_ascii=False, indent=1, sort_keys=True) + "\n")
+    """Write the state. It passes the same last sweep as every other kept file.
+
+    Every field was filtered when it came in; this is the backstop for a value that reached the
+    state by another road. A replaced value sits inside a JSON string, so the file stays valid;
+    if it ever did not, the unswept text is NOT written: nothing is better than a leak.
+    """
+    from . import sanitize
+    text = json.dumps(st, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+    swept = sanitize.sweep(text, root)
+    if swept != text:
+        try:
+            json.loads(swept)
+        except Exception:
+            return False
+    return util.write_text(state_path(root), swept)
 
 
 def _num(item_id):

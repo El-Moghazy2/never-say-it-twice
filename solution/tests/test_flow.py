@@ -93,7 +93,21 @@ class Project(object):
 
     def new_session(self):
         self.session = "sess%04d" % (int(self.session[4:]) + 1)
+        self.sessions = getattr(self, "sessions", []) + [self.session]
         return self.hook("SessionStart", source="startup")
+
+    def scratch(self):
+        """Everything the plugin wrote to its session scratch for this project's sessions."""
+        from nsit import util
+        out = ""
+        for sid in getattr(self, "sessions", []) or [self.session]:
+            d = util.scratch_dir({"session_id": sid}, os.path.realpath(self.root))
+            for name in (os.listdir(d) if d and os.path.isdir(d) else []):
+                path = os.path.join(d, name)
+                if os.path.isfile(path):
+                    with open(path, encoding="utf-8", errors="replace") as fh:
+                        out += fh.read()
+        return out
 
     def say(self, prompt):
         self.n += 1
@@ -484,6 +498,26 @@ def test_before_rule():
 
 # ---------------------------------------------------------------- job 6: stop a rule being broken again
 
+def test_strike_finds_the_right_rule():
+    p = Project(claude_md="# Toy\n\n- Never edit files under generated/ by hand; run `node scripts/gen.js`.\n- Keep functions small.\n",
+                files={"scripts/gen.js": "// gen\n", "scripts/check.js": "// check\n"})
+    p.new_session()
+    p.say("run the tests")
+    p.failed("npm test", 'Exit code 1\nnpm error Missing script: "test"')
+    p.reply(block(op="add", kind="lesson", rule="Run the tests with `node scripts/check.js`",
+                  why="`npm test` has no script", applies="everywhere", instead="node scripts/check.js"))
+    p.say("You edited generated/client.js by hand again. I already told you those files are generated. Make it stop.")
+    p.reply("Sorry, reverted.\n\nmemory: none")
+    led = p.read(".claude/memory/ledger.md")
+    check("j6 the strike lands on the rule that was broken, not on a look-alike item",
+          "blocked: editing `generated/**`" in led, led)
+    check("j6 the lesson is left alone", "a one-time pointer away from running `npm test`" in led, led)
+    deny = p.edit("generated/client.js")
+    check("j6 edit blocked, with what to do instead", "node scripts/gen.js" in deny, deny)
+    check("j6 the script it recommends is not blocked", p.edit("scripts/gen.js") == "" and p.bash("node scripts/gen.js") == "")
+    p.close()
+
+
 def test_block_existing_line():
     p = Project(claude_md="# Toy\n\n- Use pnpm, never npm.\n- Never edit files under generated/ by hand.\n")
     p.new_session()
@@ -653,14 +687,30 @@ def test_secrets():
     check("harmless env values survive", "development mode on port 3000" in kept, kept)
     from nsit import sanitize
     check("organisers' pattern finds nothing in kept files", not sanitize.STARTER_RE.search(kept))
-    scratch = ""
-    import glob as _g
-    for d in _g.glob(os.path.join(tempfile.gettempdir(), "nsit-*")):
-        for f in _g.glob(os.path.join(d, "*")):
-            if os.path.isfile(f):
-                with open(f, encoding="utf-8", errors="replace") as fh:
-                    scratch += fh.read()
+    scratch = p.scratch()
     check("secrets not in session scratch", word not in scratch and key not in scratch and "plum-otter-17" not in scratch)
+    p.close()
+
+
+def test_secret_as_a_command_argument():
+    p = Project(files={"Makefile": "deploy:\n\techo deploy\n"})
+    word = "walnut" + "-ferry-" + "88"
+    p.write(".env", "DEPLOY_PASSWORD=%s\n" % word)
+    p.new_session()
+    p.say("deploy to staging")
+    p.failed("./scripts/deploy.sh " + word, "Exit code 127\n./scripts/deploy.sh: No such file or directory")
+    p.failed("mytool s3cretArg99 --go", "Exit code 127\nmytool: command not found")
+    p.failed("npm run deploy -- s3cretArg99", 'Exit code 1\nnpm error Missing script: "deploy"')
+    p.after("Bash", command="deploytool plum-otter-17 --now")
+    p.reply(block(op="add", kind="lesson", rule="Deploy with `make deploy`", why="the deploy script is gone",
+                  applies="everywhere", instead="make deploy"))
+    kept, scratch = p.kept() + p.read(".claude/memory/state.json"), p.scratch()
+    for name, secret in (("env value", word), ("argument of a failed command", "s3cretArg99"),
+                         ("argument of a command that ran", "plum-otter-17")):
+        check("secret given as an argument not kept: " + name, secret not in kept, kept[-500:])
+        check("secret given as an argument not in scratch: " + name, secret not in scratch, scratch[-300:])
+    check("the lesson is still stored", "make deploy" in kept)
+    check("it still points away from the command that failed, by name only", "`npm run deploy`" in kept, kept[-500:])
     p.close()
 
 
@@ -699,7 +749,7 @@ def test_robustness():
 TESTS = [test_decision, test_always_on_and_none, test_replace_and_duplicates, test_replace_by_shown_handle, test_replace_without_being_told,
          test_agents_md_and_overflow, test_one_off, test_until_merge, test_until_not_armed,
          test_until_said_and_tag_and_date, test_until_filled_from_prompt, test_forbid_from_words, test_stale, test_scope, test_before_rule,
-         test_block_existing_line, test_block_by_fast_path_and_paths, test_repeat_answered_with_add, test_missing_package_script, test_reversal_rebuilds_enforcement, test_free_text_forbid, test_matcher_safety, test_lesson, test_secrets,
+         test_strike_finds_the_right_rule, test_block_existing_line, test_block_by_fast_path_and_paths, test_repeat_answered_with_add, test_missing_package_script, test_reversal_rebuilds_enforcement, test_free_text_forbid, test_matcher_safety, test_lesson, test_secrets, test_secret_as_a_command_argument,
          test_robustness]
 
 if __name__ == "__main__":

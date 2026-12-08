@@ -85,11 +85,19 @@ def _from_text(root, text):
         cmd = _command(mm.group(1))
         if cmd and (cmd.split()[0].lower() in _KNOWN_CLI or ("`" + mm.group(1) + "`") in text):
             run.append(cmd)
+    # a quoted command ("run `node scripts/gen.js`") is what to do instead, not something to protect
+    commands = [t.strip() for t in ticks if " " in t.strip()]
+    if commands and not instead:
+        instead = commands[0]
     if _EDIT_VERB.search(text) and _PROHIBIT.search(text):
         for tok in ticks + re.findall(r"(?<![\w/.-])((?:[\w.@-]+/)+[\w.@*-]*|[\w@-]+\.[A-Za-z][A-Za-z0-9]{0,5})(?![\w/-])", text):
             tok = tok.strip().rstrip(".,;:")
+            if any(tok in c for c in commands):
+                continue
             if tok and _looks_like_path(root, tok) and os.path.exists(os.path.join(root, scope.literal_prefix(tok).rstrip("/") or tok)):
-                paths.append(scope.fix_glob(root, tok))
+                glob = scope.fix_glob(root, tok)
+                if glob not in paths:
+                    paths.append(glob)
     if not paths and _EDIT_VERB.search(text) and _PROHIBIT.search(text):
         found = _file_named_by(root, text)
         if found:
@@ -203,7 +211,16 @@ def configure(root, data, sdir, item, raw, derive=False, ctx=None):
             en["instead"] = d_instead[:160]
         if (run or paths) and not mode:
             mode = "forbid"
-    en["run"], en["paths"] = run, paths
+    # A matcher is kept in the project like any other field: a value in it (a password given as an
+    # argument, a token in a path) must not survive. A matcher that changes under the filter is dropped.
+    def _safe(values):
+        out = []
+        for v in values:
+            cleaned, hits = sanitize.clean(v, root, sdir, data, command=True)
+            if not hits and cleaned == v:
+                out.append(v)
+        return out
+    en["run"], en["paths"] = _safe(run), _safe(paths)
     if not mode or not _validate(root, en, mode):
         en["level"], en["mode"] = "text", ""
         return
@@ -247,14 +264,17 @@ def adopt(root, data, sdir, st, quoted):
     quoted = re.sub(r"\s+", " ", quoted or "").strip()
     if len(quoted) < 6:
         return None
-    best, score = None, 0.5
+    best, score = None, 0.7
     for it in store.active(st):
         s = instr.similarity(quoted, it["text"])
         if s >= score:
             best, score = it, s
-    if best:
-        return best
     line = instr.find_line(root, quoted)
+    # A quote that IS a line of the instruction files means that line, even when a stored item
+    # happens to share some of its words.
+    is_that_line = bool(line) and instr.norm(line["text"]) == instr.norm(quoted)
+    if best and not (is_that_line and instr.norm(best["text"]) != instr.norm(quoted)):
+        return best
     if not line:
         return None
     text, _ = sanitize.clean(line["text"][:200], root, sdir, data)

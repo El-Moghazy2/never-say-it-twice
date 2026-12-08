@@ -159,14 +159,37 @@ def starts_with(argv, prefix):
     return bool(words) and argv[:len(words)] == words
 
 
+# Tools whose first argument is a subcommand. For every other program the first argument is data
+# (a file, a host, possibly a password), so only the program name is kept.
+_SUBCOMMAND_TOOLS = set("""git npm pnpm yarn bun deno npx pnpx docker docker-compose podman kubectl helm cargo go make just
+pip pip3 pipx poetry uv conda dotnet gh terraform gradle mvn rake bundle composer brew apt apt-get task nx turbo""".split())
+
+
 def head_of(argv, words=2):
-    """A short, value-free name for a command: program plus subcommand ("npm test", "git push")."""
-    out = []
-    for t in argv[:words]:
-        t = t.lower()
-        if not re.fullmatch(r"[a-z][a-z0-9._:/-]{0,30}", t) or t.startswith("-"):
+    """A short, value-free name for a command: "npm test", "git push", or just the program name.
+
+    It is written to the session scratch and may end up in a lesson, so it must never carry an
+    argument: `deploy.sh hunter2` is "deploy.sh", not "deploy.sh hunter2".
+    """
+    if not argv:
+        return ""
+    prog = os.path.basename(str(argv[0]).replace("\\", "/")).lower()
+    if not re.fullmatch(r"[a-z][a-z0-9._+-]{0,30}", prog):
+        return ""
+    out = [prog]
+    if prog in _SUBCOMMAND_TOOLS and words > 1:
+        for t in argv[1:]:
+            t = str(t).lower()
+            if t.startswith("-"):
+                continue                      # skip flags to reach the subcommand: "git -C x push" stays "git"
+            if re.fullmatch(r"[a-z][a-z:-]{1,20}", t):
+                out.append(t)
             break
-        out.append(t)
+        # "npm run lint": the word after "run" is the name of a package script, which is what matters
+        if len(out) == 2 and out[1] in ("run", "run-script") and prog in ("npm", "pnpm", "yarn", "bun"):
+            rest = [str(t) for t in argv[1:] if not str(t).startswith("-")]
+            if len(rest) >= 2 and re.fullmatch(r"[A-Za-z][A-Za-z0-9:_-]{0,30}", rest[1]) and not re.search(r"\d{2,}", rest[1]):
+                out.append(rest[1].lower())
     return " ".join(out)
 
 
