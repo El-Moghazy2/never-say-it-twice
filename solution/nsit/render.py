@@ -84,7 +84,9 @@ def describe_enforce(it):
 
 def source_line(it):
     who = it.get("who") or "the person"
-    if it.get("kind") == "lesson" and who == "the person":
+    if it.get("found") and who == "the person":
+        first = "found by checking the project's files"      # nobody said it: an instruction line was out of date
+    elif it.get("kind") == "lesson" and who == "the person":
         first = "learned when a command failed"
     elif it.get("external"):
         first = "the project's own instruction file"

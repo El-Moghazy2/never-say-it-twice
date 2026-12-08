@@ -30,7 +30,24 @@ _OLD_DATE = re.compile(r"\b(?:until|through|till|before|by|ends?(?: on)?)\s*:?\s
 
 _FIX = ("The person accepts corrections to outdated instruction lines, so this is fixed without asking: once it "
         "is clear what works instead, the reply ends with a memory block whose replaces: is a copy of that line "
-        "and whose rule: is the corrected instruction.")
+        "and whose rule: is the corrected instruction. Its why: says what was wrong with the old line.")
+
+
+def why_wrong(root, text):
+    """What this module's own check finds wrong with an instruction line, as a reason to keep, or "".
+
+    Used when a corrected line arrives without a reason: the check that reported the line already
+    knows why it was wrong, so the record does not have to say "not stated".
+    """
+    m = _NPM_RUN.search(text or "")
+    if m:
+        scripts = _package_scripts(root)
+        if scripts is not None and (m.group(1) or m.group(2)) not in scripts:
+            return "`%s` is not a script in package.json" % m.group(0)
+    mk = _MAKE.search(text or "")
+    if mk and not any(os.path.isfile(os.path.join(root, n)) for n in ("Makefile", "makefile", "GNUmakefile")):
+        return "`%s` cannot run, this project has no Makefile" % mk.group(0)
+    return ""
 
 
 def _path_tokens(text):

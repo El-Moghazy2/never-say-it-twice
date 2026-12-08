@@ -13,6 +13,7 @@ import re
 _FENCE = re.compile(r"(?ms)^[ \t>]*(```+|~~~+)[ \t]*([A-Za-z_-]*)[^\n]*\n(.*?)^[ \t>]*\1[ \t]*$")
 _NONE = re.compile(r"(?im)^[\s>*_`-]*memory\s*:\s*[`*_]*none\b")
 _KV = re.compile(r"^[\s>*-]*([A-Za-z][A-Za-z _-]{0,20}?)\s*:\s*(.*)$")
+_NOTHING = re.compile(r"^(none|no|nothing|n/?a|-|not stated)?\.?$", re.I)
 
 KEYS = {
     "op": "op", "operation": "op",
@@ -57,7 +58,14 @@ def _parse_body(body, tagged):
                 items.append(cur)
                 cur = {}
             if key in cur and cur[key]:
-                cur[key] += " " + val
+                # a key written twice: "replaces: <the old line>" and then "replaces: none". The value
+                # that says something stands; two real values are joined as before.
+                if _NOTHING.match(val):
+                    pass
+                elif _NOTHING.match(cur[key]):
+                    cur[key] = val
+                else:
+                    cur[key] += " " + val
             else:
                 cur[key] = val
         else:

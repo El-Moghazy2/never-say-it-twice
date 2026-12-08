@@ -605,6 +605,53 @@ def test_missing_package_script():
     out = p.new_session()
     check("j2 an instruction naming a missing package script is reported", "package script `test`" in out and "CLAUDE.md line 3" in out, out)
     check("j2 and says which scripts do exist", "Package scripts that do exist: lint" in out, out)
+    check("j4 the report asks for the reason too", "what was wrong with the old line" in out, out)
+    # the correction comes back the way Haiku often writes it: no reason, nobody named
+    old = [l for l in p.read("CLAUDE.md").split("\n") if "npm test" in l][0].lstrip("- ").strip()
+    p.say("Run the tests and tell me if they pass.")
+    p.reply(block(op="add", kind="rule", rule="Run tests with `sh scripts/run-tests.sh`", why="not stated", who="the person",
+                  applies="everywhere", replaces=old))
+    led = p.read(".claude/memory/ledger.md")
+    check("j4 a corrected line without a reason gets the one the check found",
+          "why: `npm test` is not a script in package.json" in led, led)
+    check("j4 and its source is the check, not the person",
+          "source: found by checking the project's files" in led and "the person via chat" not in led
+          and "first written in CLAUDE.md" in led, led)
+    md = p.read("CLAUDE.md")
+    check("j4 the instruction line carries that reason", "run-tests.sh`, because `npm test` is not a script" in md
+          and old not in md, md)
+    p.close()
+    # a reason or a name given in the block is kept as given
+    p = Project(files={"package.json": '{"name":"toy","scripts":{"lint":"node l.js"}}\n'})
+    p.new_session()
+    p.say("We run the tests through the shell script now, Sara moved them last week.")
+    p.reply(block(op="add", kind="decision", rule="Run tests with `sh scripts/run-tests.sh`", why="Sara moved them last week",
+                  who="Sara", applies="everywhere", replaces=old))
+    led = p.read(".claude/memory/ledger.md")
+    check("j1 a reason and a name from the person are not replaced by the check",
+          "why: Sara moved them last week" in led and "Sara via chat" in led and "found by checking" not in led, led)
+    p.close()
+    # a reason from the reply, nobody named: the reason stays, the source is still the check
+    p = Project(files={"package.json": '{"name":"toy","scripts":{"lint":"node l.js"}}\n'})
+    p.new_session()
+    p.say("Run the tests and tell me if they pass.")
+    p.reply(block(op="add", kind="rule", rule="Run tests with `sh scripts/run-tests.sh`", who="the person", applies="everywhere",
+                  why="The line said npm test, but package.json has no test script",
+                  replaces=old).replace("\n```\n", "\nreplaces: none\n```\n"))        # the key twice, as Haiku wrote it once
+    check("j5 a second 'replaces: none' does not keep the outdated line", old not in p.read("CLAUDE.md"), p.read("CLAUDE.md"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j4 a reason given in the reply is kept, and the source is the check",
+          "why: The line said npm test" in led and "source: found by checking the project's files" in led, led)
+    check("j4 the reason reads on in the instruction line", "because the line said npm test" in p.read("CLAUDE.md"), p.read("CLAUDE.md"))
+    p.close()
+    # a line that the check has nothing against keeps "not stated"
+    p = Project()
+    p.new_session()
+    p.say("Keep functions under forty lines from now on.")
+    line = [l for l in p.read("CLAUDE.md").split("\n") if l.startswith("- ")][-1].lstrip("- ").strip()
+    p.reply(block(op="add", kind="rule", rule="Keep functions under forty lines", applies="everywhere", replaces=line))
+    led = p.read(".claude/memory/ledger.md")
+    check("j5 no reason is made up where the check found nothing", "found by checking" not in led, led)
     p.close()
 
 

@@ -76,6 +76,8 @@ def _with_why(it):
         text_words = set(re.findall(r"[a-z0-9]+", said))
         if " because " in said or (why_words and len(why_words & text_words) >= 0.6 * len(why_words)):
             return text + "."               # the instruction already carries its reason
+        if re.match(r"(The|This|That|These|Those|It|We|There|Our|An?|So|Since|When|In|On)\s", why):
+            why = why[0].lower() + why[1:]          # a sentence start, in the middle of a sentence
         return "%s, because %s." % (text, why)
     return text + "."
 

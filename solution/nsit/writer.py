@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import re
 
-from . import enforce, instr, render, sanitize, scope, store, until, util
+from . import enforce, instr, render, sanitize, scope, stale, store, until, util
 
 _OP = re.compile(r"^(add|update|replace|change|end|remove|forget|delete|lift|drop|strike|relax)\b[\s:]*\[?(m\d+)?\]?", re.I)
 _PERSON = re.compile(r"^(the\s+)?(user|person|human|me|you|i|author|developer|dev|owner)(\s+in\s+this\s+session)?$", re.I)
@@ -339,6 +339,15 @@ def _add(root, data, sdir, st, raw, text, why, ctx):
                                                    "note": "replaced by [%s]" % it["id"]})
         st["removed_lines"] = st["removed_lines"][-40:]
         it["origin"] = removed["file"]
+        if it.get("who") == "the person":
+            # A corrected line with nobody named: when the plugin's own check of the project's files
+            # shows what was wrong with the old line, that check is the source, and the reason too
+            # when the block gave none.
+            found, _ = _clean(root, sdir, data, stale.why_wrong(root, removed["text"]), 200)
+            if found:
+                it["found"] = True
+                if (it.get("why") or "not stated").lower() == "not stated":
+                    it["why"] = found
     return True, None
 
 

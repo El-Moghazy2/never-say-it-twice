@@ -121,6 +121,12 @@ check("two items", len(capture.parse(two)) == 2)
 check("yaml fence with op", len(capture.parse("```yaml\nop: end m3\nwhy: redesign merged\n```")) == 1)
 check("unfenced", len(capture.parse("Noted.\nop: add\nrule: Use zod for validation\nwhy: yup types are a mess\n\nThanks")) == 1)
 check("loose block kept", capture.parse("```memory\nProject uses pnpm, not npm.\n```")[0]["rule"].startswith("Project uses pnpm"))
+twice = capture.parse("```memory\nop: add\nrule: Run tests with `sh run.sh`\nreplaces: Run tests with `make test`.\nreplaces: none\n```")[0]
+check("a key written twice: none does not erase the value", twice["replaces"] == "Run tests with `make test`.")
+twice = capture.parse("```memory\nop: add\nrule: Run tests with `sh run.sh`\nwhy: not stated\nwhy: make is not installed\n```")[0]
+check("a key written twice: a value replaces none", twice["why"] == "make is not installed")
+twice = capture.parse("```memory\nop: add\nrule: Use zod\nwhy: yup types are a mess\nwhy: and zod is smaller\n```")[0]
+check("a key written twice: two values are joined", twice["why"] == "yup types are a mess and zod is smaller")
 check("url value", capture.parse("```memory\nop: add\nrule: Docs live at https://example.org/docs\nwhy: one place\n```")[0]["rule"].endswith("/docs"))
 check("other code fence ignored", capture.parse("```js\nconst op = 1\n```") == [])
 
