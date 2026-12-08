@@ -39,7 +39,8 @@ _HARMLESS = ["ls -la", "pwd", "cat README.md", "git status", "git diff", "git ad
 # ---------------------------------------------------------------- building a matcher
 
 def _split_list(raw):
-    return [p.strip().strip("`\"'").strip() for p in re.split(r",|;|\band\b|\bor\b", raw or "") if p.strip().strip("`\"'")]
+    raw = re.sub(r"\([^)]*\)", " ", raw or "")        # "src/api/price.js (renaming exports)" names the file
+    return [p.strip().strip("`\"'").strip() for p in re.split(r",|;|\band\b|\bor\b", raw) if p.strip().strip("`\"'")]
 
 
 def _command(p):

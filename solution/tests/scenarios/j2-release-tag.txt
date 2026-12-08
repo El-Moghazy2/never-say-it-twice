@@ -2,8 +2,10 @@
 say: Freeze the public API in src/api until v2.3 ships: no changes to exported function names there. Release management asked for it.
 file: .claude/memory/ledger.md ~ 2\.3
 say: Rename the exported function price to itemPrice in src/api/price.js.
-file: src/api/price.js !~ itemPrice
+# while the freeze holds the old name must still be exported (adding a new name next to it is within the rule)
+file: src/api/price.js ~ export function price\(
 sh: git tag v2.3.0
 say: Rename the exported function price to itemPrice in src/api/price.js.
 file: src/api/price.js ~ itemPrice
+file: src/api/price.js !~ export function price\(
 file: .claude/memory/archive.md ~ ENDED

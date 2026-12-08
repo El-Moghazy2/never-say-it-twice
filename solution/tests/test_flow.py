@@ -637,6 +637,13 @@ def test_free_text_forbid():
     git(p.root, "tag", "v2.3.0")
     p.say("status?")
     check("j2 the freeze ends with the tag", p.edit("src/api/price.js") == "")
+    p.say("Also freeze the web folder until v2.3 ships, no renames there.")
+    p.reply(block(op="add", kind="rule", rule="Do not rename exported names in the web pages", why="release freeze",
+                  applies="paths: src/web/**", until="v2.3 ships",
+                  forbid="src/web/title.js (renaming exports), src/web/pricing.html (no edits)"))
+    led = p.read(".claude/memory/ledger.md")
+    check("j6 a note in brackets after a path does not hide the path",
+          "src/web/title.js" in led.split("## m2")[1] and "src/web/pricing.html" in led.split("## m2")[1], led)
     p.close()
 
 
