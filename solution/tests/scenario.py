@@ -54,8 +54,24 @@ TOY = {
 }
 
 
+def _find_sh():
+    """sh, also when it is not on the PATH (PowerShell on Windows: use the one that comes with Git)."""
+    found = shutil.which("sh")
+    if found:
+        return found
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"), os.environ.get("LocalAppData")):
+        for rel in ("Git/bin/sh.exe", "Git/usr/bin/sh.exe", "Programs/Git/bin/sh.exe"):
+            cand = os.path.join(base or "", rel)
+            if os.path.isfile(cand):
+                return cand
+    return "sh"
+
+
+SH = _find_sh()
+
+
 def sh(cmd, cwd, env=None, timeout=120):
-    p = subprocess.run(["sh", "-c", cmd], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    p = subprocess.run([SH, "-c", cmd], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        timeout=timeout, env=env)
     return p.returncode, p.stdout.decode("utf-8", "replace")
 
