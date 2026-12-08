@@ -190,6 +190,25 @@ def test_decision():
     p.close()
 
 
+def test_missing_verdict_without_a_cue():
+    p = Project()
+    p.new_session()
+    p.say("What is in the README?")
+    out = p.reply("The README has a title.")
+    check("j1 a plain question without a verdict is not asked again", "decision" not in out, out)
+    out = p.say("And the package name?")
+    check("j1 the question is carried to the next prompt instead", "previous reply carried no memory verdict" in out, out)
+    p.reply("toy\n\nmemory: none")
+    out = p.say("thanks")
+    check("j1 and only once", "previous reply carried no memory verdict" not in out, out)
+    p.say("run the tests")
+    p.failed("npm test", 'Exit code 1\nnpm error Missing script: "test"')
+    out = p.reply("npm test has no script.")
+    check("j4 a wrong-command failure without a verdict is asked again", '"decision": "block"' in out, out)
+    check("the ask says to repeat the whole answer", "complete previous answer" in out and "only the verdict" in out, out)
+    p.close()
+
+
 def test_always_on_and_none():
     p = Project()
     p.new_session()
@@ -746,7 +765,7 @@ def test_robustness():
     p.close()
 
 
-TESTS = [test_decision, test_always_on_and_none, test_replace_and_duplicates, test_replace_by_shown_handle, test_replace_without_being_told,
+TESTS = [test_decision, test_missing_verdict_without_a_cue, test_always_on_and_none, test_replace_and_duplicates, test_replace_by_shown_handle, test_replace_without_being_told,
          test_agents_md_and_overflow, test_one_off, test_until_merge, test_until_not_armed,
          test_until_said_and_tag_and_date, test_until_filled_from_prompt, test_forbid_from_words, test_stale, test_scope, test_before_rule,
          test_strike_finds_the_right_rule, test_block_existing_line, test_block_by_fast_path_and_paths, test_repeat_answered_with_add, test_missing_package_script, test_reversal_rebuilds_enforcement, test_free_text_forbid, test_matcher_safety, test_lesson, test_secrets, test_secret_as_a_command_argument,

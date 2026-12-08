@@ -33,8 +33,9 @@ When a change or a finding makes a line in CLAUDE.md or a rule file wrong, the r
 REMINDER = ('Memory check: does this message state something that holds beyond the current task? '
             'The reply ends with a memory block or the line: memory: none')
 
-STOP_REASON = ("The reply has no memory verdict yet. Send your previous reply again unchanged and add, "
-               "as the last lines, either a fenced memory block or the line: memory: none")
+STOP_REASON = ("The reply has no memory verdict yet. Reply once more: first your complete previous answer again, "
+               "word for word, then as the last lines either a fenced memory block or the line: memory: none. "
+               "A reply that holds only the verdict would lose the answer for the person.")
 
 ONE_OFF_NOTE = ("This message reads as a one-off request (this time, this once). "
                 "One-off requests are not stored and change no stored item: the verdict is memory: none.")

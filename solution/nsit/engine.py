@@ -26,6 +26,10 @@ LASTING = re.compile(
     r"\bkeep it that way\b", re.I)
 STRONG = re.compile(r"\bfrom now on\b|\bgoing forward\b|\bfrom here on\b|\bwe (have )?(agreed|decided)\b|"
                     r"\buntil\b|\bremember (that|this)\b|\bno longer\b", re.I)
+# wording after which a reply without a memory verdict is worth one more turn (see stop())
+FORCE = re.compile(r"\bfrom now on\b|\bgoing forward\b|\bfrom here on\b|\b(agreed|decided|settled)\b|\buntil\b|"
+                   r"\bremember (that|this)\b|\bno longer\b|\bleave\b.{1,40}\balone\b|\bnew rule\b|\bthe rule is\b|"
+                   r"\bchange of plan\b|\bwe (use|moved|switched)\b", re.I)
 REPEAT = re.compile(
     r"\bagain\b|\balready told\b|\btold you\b|\bkeeps? (happening|doing|running|using|editing)\b|\bhow many times\b|"
     r"\bstill (doing|using|running|editing)\b|\bevery time\b|\b(second|third|2nd|3rd|n-?th) time\b|"
@@ -144,7 +148,8 @@ def user_prompt(data):
     repeat = bool(REPEAT.search(prompt))
     sc["seq"] = int(sc.get("seq") or 0) + 1
     p = {"id": str(data.get("prompt_id") or sc["seq"]), "one_off": one_off, "lasting": lasting,
-         "repeat": repeat, "forced": False, "open": True, "pass": [], "paused": []}
+         "repeat": repeat, "force": bool(FORCE.search(prompt)), "forced": False, "open": True,
+         "pass": [], "paused": []}
     clause = UNTIL_CLAUSE.search(prompt)
     if clause:
         p["until"] = sanitize.clean(clause.group(1).strip()[:120], root, sdir, data)[0]
@@ -183,6 +188,9 @@ def user_prompt(data):
     else:
         parts.append("never-say-it-twice project memory:")
     parts += notes + b_notes + (sc.pop("notes", None) or []) + said + exception
+    if sc.pop("ask_again", None):
+        parts.append("The previous reply carried no memory verdict. If the person's previous message stated "
+                     "something that holds beyond that task, this reply's memory block covers it as well.")
 
     # items that apply to what this message is about
     if OVERVIEW.search(prompt):
@@ -313,23 +321,33 @@ def stop(data):
     verdict = capture.has_verdict(text)
 
     st = store.load(root)
+    failed_before = len(sc.get("fails") or [])
     b_notes, changed = _boundary(root, data, sdir, sc, st)       # failures seen this turn feed the lessons
+    failed_now = len(sc.get("fails") or []) > failed_before
     if changed:
         store.save(root, st)
         render.render_all(root, st)
     notes = _apply_blocks(root, data, sdir, sc, text, p)
     notes += _auto_strike(root, data, sdir, sc, p, text)
-    if os.environ.get("NSIT_DEBUG"):
-        util.debug("reply " + json.dumps(last[-3500:]))
-    util.debug("stop verdict=%s active=%s items=%d fails=%s tail=%r" % (
-        verdict, data.get("stop_hook_active"), len(capture.parse(text)), sc.get("fails"), last[-300:]))
     if notes or b_notes:
         sc["notes"] = (sc.get("notes") or []) + b_notes + notes
     p["open"] = False
-    force = (not verdict and not data.get("stop_hook_active") and not p.get("forced") and bool(sc.get("p")))
+    # A reply without a verdict. Asking for it again costs a turn, and in a headless run the repeated
+    # reply becomes the final answer, so that is only done when this turn very likely held something
+    # to keep: clear lasting wording, a repeat complaint, or a wrong-command failure. Otherwise the
+    # question is carried to the next prompt of the session, where it costs nothing.
+    missing = not verdict and not data.get("stop_hook_active") and bool(sc.get("p"))
+    likely = bool(p.get("force") or p.get("repeat") or failed_now) and not p.get("one_off")
+    force = missing and likely and not p.get("forced")
     if force:
         p["forced"] = True
         p["open"] = True
+    elif missing and not p.get("forced"):
+        sc["ask_again"] = True
+    if os.environ.get("NSIT_DEBUG"):
+        util.debug("reply " + json.dumps(last[-3500:]))
+    util.debug("stop verdict=%s active=%s forced=%s items=%d fails=%s tail=%r" % (
+        verdict, data.get("stop_hook_active"), force, len(capture.parse(text)), sc.get("fails"), last[-300:]))
     sc["p"] = p
     util.save_scratch(sdir, sc)
     if force and (util.load_scratch(sdir).get("p") or {}).get("forced"):

@@ -165,7 +165,7 @@ def claude_interactive(root, text, model, cont, log, extra, wait=150):
             with open(log, encoding="utf-8", errors="replace") as f:
                 f.seek(start)
                 new = f.read()
-        if re.search(r"stop verdict=True|stop verdict=\w+ active=True", new):
+        if re.search(r"stop verdict=True|stop verdict=\w+ active=True|stop verdict=False active=\w+ forced=False", new):
             done = True
             break
         if proc.poll() is not None:
